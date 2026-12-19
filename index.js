@@ -52,9 +52,10 @@ function loadDB() {
       "Đảo Sa Mạc",
       "Đảo Thế Kỷ"
     ];
+
     return data;
   } catch (e) {
-    console.error("LOI DOC DATABASE:", e.message);
+    console.error("LOI DATABASE:", e.message);
     return { chats: {}, games: [] };
   }
 }
@@ -72,19 +73,17 @@ function getChat(chatId) {
     waitingTemplate: false,
     waitingQR: false,
     qr: null,
-    reminderMinutes: 0,
-    reminderTimer: null
+    reminderMinutes: 0
   };
 
-  const c = db.chats[chatId];
-  c.tables ||= [];
-  return c;
+  const chat = db.chats[chatId];
+  chat.tables ||= [];
+  return chat;
 }
 
 // ================= ROLE =================
 
 function getRole(uid) {
-  if (!uid) return "MEMBER";
   if (GOLD_UIDS.includes(String(uid))) return "GOLD";
   if (SILVER_UIDS.includes(String(uid))) return "SILVER";
   return "MEMBER";
@@ -104,44 +103,41 @@ async function api(method, data) {
 }
 
 async function say(chatId, text) {
-  if (!chatId || !text) return;
   try {
     return await api("sendMessage", {
       chat_id: chatId,
       text: String(text)
     });
   } catch (e) {
-    console.error("SEND MESSAGE ERROR:", e.response?.data || e.message);
+    console.error("SEND MESSAGE:", e.response?.data || e.message);
   }
 }
 
 async function sendPhoto(chatId, photo) {
-  if (!chatId || !photo) return;
   try {
     return await api("sendPhoto", {
       chat_id: chatId,
       photo
     });
   } catch (e) {
-    console.error("SEND PHOTO ERROR:", e.response?.data || e.message);
+    console.error("SEND PHOTO:", e.response?.data || e.message);
     await say(chatId, "Bot không gửi được ảnh QR. Có thể ảnh đã hết hạn.");
   }
 }
 
-// ================= HELPERS =================
+// ================= EVENT DATA =================
+
+function getMessage(event) {
+  return event.message || event;
+}
 
 function getText(event) {
-  const m = event.message || event;
-  return String(
-    m.text ||
-    m.content?.text ||
-    event.text ||
-    ""
-  ).trim();
+  const m = getMessage(event);
+  return String(m.text || m.content?.text || event.text || "").trim();
 }
 
 function getSenderId(event) {
-  const m = event.message || event;
+  const m = getMessage(event);
   return String(
     m.from?.id ||
     m.sender?.id ||
@@ -154,7 +150,7 @@ function getSenderId(event) {
 }
 
 function getChatId(event) {
-  const m = event.message || event;
+  const m = getMessage(event);
   return String(
     m.chat?.id ||
     m.chat_id ||
@@ -166,27 +162,18 @@ function getChatId(event) {
   );
 }
 
-function getMessage(event) {
-  return event.message || event;
-}
-
 function getPhoto(event) {
   const m = getMessage(event);
   const photos = m.photo || m.photos || m.attachments || m.images || [];
+
   if (typeof photos === "string") return photos;
 
   if (Array.isArray(photos) && photos.length) {
     const p = photos[photos.length - 1];
-    return p.url || p.file_url || p.src || p;
+    return p.url || p.file_url || p.src || null;
   }
 
-  return (
-    m.photo_url ||
-    m.image_url ||
-    m.attachment?.url ||
-    m.content?.url ||
-    null
-  );
+  return m.photo_url || m.image_url || m.attachment?.url || null;
 }
 
 function getMentions(event) {
@@ -207,32 +194,36 @@ function getMentions(event) {
   })).filter(x => x.uid);
 }
 
+// ================= FORMAT =================
+
 function normalizeTime(value) {
-  let s = String(value || "").toLowerCase().replace(/\s/g, "");
-  const m = s.match(/^(\d{1,2})(?:h|:)(\d{0,2})$/);
+  const m = String(value || "").toLowerCase().replace(/\s/g, "")
+    .match(/^(\d{1,2})(?:h|:)(\d{0,2})$/);
+
   if (!m) return null;
 
   const h = Number(m[1]);
   const min = Number(m[2] || 0);
 
   if (h > 23 || min > 59) return null;
+
   return `${String(h).padStart(2, "0")}h${String(min).padStart(2, "0")}`;
+}
+
+function displayTime(time) {
+  return time.replace(/^0/, "");
 }
 
 function timeIcon(time) {
   const h = Number(time.slice(0, 2));
-  const icons = {
-    0: "🕛", 1: "🕐", 2: "🕑", 3: "🕒",
-    4: "🕓", 5: "🕔", 6: "🕕", 7: "🕖",
-    8: "🕗", 9: "🕘", 10: "🕙", 11: "🕚",
-    12: "🕛", 13: "🕐", 14: "🕑", 15: "🕒",
-    16: "🕓", 17: "🕔", 18: "🕕", 19: "🕖",
-    20: "🕗", 21: "🕘", 22: "🕙", 23: "🕚"
-  };
-  return icons[h] || "🕗";
+  const icons = [
+    "🕛", "🕐", "🕑", "🕒", "🕓", "🕔",
+    "🕕", "🕖", "🕗", "🕘", "🕙", "🕚"
+  ];
+  return icons[h % 12];
 }
 
-const NUMBER_EMOJI = [
+const NUMBERS = [
   "0️⃣1️⃣", "0️⃣2️⃣", "0️⃣3️⃣", "0️⃣4️⃣", "0️⃣5️⃣",
   "0️⃣6️⃣", "0️⃣7️⃣", "0️⃣8️⃣", "0️⃣9️⃣", "1️⃣0️⃣",
   "1️⃣1️⃣", "1️⃣2️⃣", "1️⃣3️⃣", "1️⃣4️⃣", "1️⃣5️⃣",
@@ -253,6 +244,8 @@ function splitPrize(text) {
     .slice(0, 3);
 }
 
+// ================= TABLE TEMPLATE =================
+
 function makeTable(time, fee, capacity, prizes) {
   return {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -264,8 +257,6 @@ function makeTable(time, fee, capacity, prizes) {
     label: ""
   };
 }
-
-// ================= TEMPLATE =================
 
 function parseTemplate(text) {
   const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
@@ -281,19 +272,22 @@ function parseTemplate(text) {
     const capacity = Number(parts[2]);
     const prizes = splitPrize(parts.slice(3).join(" "));
 
-    if (!time || !fee || !Number.isInteger(capacity) ||
-        capacity < 1 || capacity > 50 || prizes.length !== 3) {
-      continue;
-    }
+    if (
+      !time ||
+      !fee ||
+      !Number.isInteger(capacity) ||
+      capacity < 1 ||
+      capacity > 50 ||
+      prizes.length !== 3
+    ) continue;
 
     tables.push(makeTable(time, fee, capacity, prizes));
   }
 
-  // Trùng giờ + giá thì đánh A, B, C...
   const groups = {};
 
   for (const table of tables) {
-    const key = `${table.time}|${table.fee}`;
+    const key = `${table.time}|${table.fee.toLowerCase()}`;
     groups[key] ||= [];
     groups[key].push(table);
   }
@@ -312,14 +306,16 @@ function parseTemplate(text) {
 // ================= RENDER TABLE =================
 
 function renderTable(chat) {
-  if (!chat.tables.length) return "Chưa có bảng nào. Quản lý dùng .luumau để tạo bảng.";
+  if (!chat.tables.length) {
+    return "Chưa có bảng nào. Quản lý dùng .luumau để tạo bảng.";
+  }
 
   const lines = ["CusTom HV", ""];
-
   const prizeSeen = new Set();
 
   for (const table of chat.tables) {
     const key = `${table.fee}|${table.prizes.join("|")}`;
+
     if (!prizeSeen.has(key)) {
       prizeSeen.add(key);
       lines.push(`${table.fee} 🍀 ${table.prizes.join(" - ")}`);
@@ -329,18 +325,17 @@ function renderTable(chat) {
   lines.push("", "━━━━━━━━━━━━━━━━━━");
 
   for (const table of chat.tables) {
-    const label = table.label ? ` (${table.label})` : "";
-    lines.push(`${table.time} ${timeIcon(table.time)} ${table.fee}${label}`);
+    const label = table.label ? ` ${table.label}` : "";
+
+    lines.push(
+      `${displayTime(table.time)} ${timeIcon(table.time)} ${table.fee}${label}`
+    );
 
     for (let i = 0; i < table.capacity; i++) {
       const player = table.slots[i];
-      const number = NUMBER_EMOJI[i] || `${i + 1}.`;
+      const number = NUMBERS[i] || `${i + 1}.`;
 
-      if (!player) {
-        lines.push(number);
-      } else {
-        lines.push(`${number} ${player.displayName}`);
-      }
+      lines.push(player ? `${number} ${player.displayName}` : number);
     }
 
     lines.push("", "━━━━━━━━━━━━━━━━━━");
@@ -351,6 +346,42 @@ function renderTable(chat) {
   db.games.forEach((game, i) => {
     lines.push(`G${i + 1} ${game}`);
   });
+
+  return lines.join("\n");
+}
+
+// ================= AVAILABLE SLOT MESSAGE =================
+
+function renderAvailableSlots(chat) {
+  const lines = [
+    "Dạ, ban quản lý CUSTOM HV kính chào thượng đế ạ ❤️",
+    "Custom hôm nay còn slot, thượng đế có muốn em xếp chỗ không ạ?",
+    "",
+    "Chỗ còn lại:"
+  ];
+
+  const available = chat.tables.filter(table =>
+    table.slots.some(slot => !slot)
+  );
+
+  if (!available.length) {
+    lines.push("• Hôm nay hiện đã hết slot ạ.");
+  } else {
+    for (const table of available) {
+      const remaining = table.slots.filter(slot => !slot).length;
+      const label = table.label ? ` ${table.label}` : "";
+
+      lines.push(
+        `• ${displayTime(table.time)}-${table.fee}${label}: còn ${remaining} slot`
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "Thượng đế gõ giờ muốn lên (VD: lên 13h), em báo thông tin phí liền ạ.",
+    "Rất mong được đồng hành cùng thượng đế ạ ❤️"
+  );
 
   return lines.join("\n");
 }
@@ -381,11 +412,11 @@ function addRegistration(table, uid, displayName) {
   const index = table.slots.findIndex(s => !s);
   if (index < 0) return null;
 
-  const sameUserCount = table.slots.filter(
+  const sameCount = table.slots.filter(
     s => s && s.uid === String(uid)
   ).length;
 
-  const number = sameUserCount + 1;
+  const number = sameCount + 1;
 
   table.slots[index] = {
     uid: String(uid),
@@ -398,9 +429,11 @@ function addRegistration(table, uid, displayName) {
 }
 
 function parseRegistration(text) {
-  // .Tên người chơi 22h 3k [A]
   const clean = text.replace(/^\./, "").trim();
-  const match = clean.match(/^(.+?)\s+(\d{1,2}(?:h|:\d{0,2}))\s+(\S+)(?:\s+([A-Za-z]))?$/i);
+
+  const match = clean.match(
+    /^(.+?)\s+(\d{1,2}(?:h|:\d{0,2}))\s+(\S+)(?:\s+([A-Za-z]))?$/i
+  );
 
   if (!match) return null;
 
@@ -421,8 +454,21 @@ async function processRegistration(event, chat, text) {
   let name;
 
   if (text.startsWith("@") && mention) {
-    const clean = text.replace(/^@\S+\s*/, "").trim();
-    parsed = parseRegistration(`.${clean}`);
+    const match = text.match(
+      /(\d{1,2}(?:h|:\d{0,2}))\s+(\S+)(?:\s+([A-Za-z]))?$/i
+    );
+
+    if (!match) {
+      await say(getChatId(event), "Sai cú pháp. Ví dụ: @Minh tien 22h 3k");
+      return;
+    }
+
+    parsed = {
+      time: match[1],
+      fee: match[2],
+      label: match[3] ? match[3].toUpperCase() : null
+    };
+
     uid = mention.uid;
     name = mention.name || "Thành viên";
   } else {
@@ -433,7 +479,7 @@ async function processRegistration(event, chat, text) {
 
   if (!parsed || !uid) {
     await say(getChatId(event),
-      "Sai cú pháp đăng ký.\nVí dụ: .Minh tien 22h 3k\nHoặc tag: @Minh tien 22h 3k");
+      "Sai cú pháp đăng ký.\nVí dụ: .Minh tien 22h 3k");
     return;
   }
 
@@ -445,24 +491,28 @@ async function processRegistration(event, chat, text) {
   }
 
   const slot = addRegistration(table, uid, name || parsed.name);
+
   if (!slot) {
     await say(getChatId(event), "Bảng này đã đầy slot rồi.");
     return;
   }
 
   saveDB();
+
   await say(getChatId(event),
-    `Đăng ký thành công!\n${name || parsed.name}\n${table.time} ${table.fee}${table.label ? ` (${table.label})` : ""}\nSlot ${slot}`);
+    `Đăng ký thành công!\n${name || parsed.name}\n${displayTime(table.time)} ${table.fee}${table.label ? ` ${table.label}` : ""}\nSlot ${slot}`);
+
   await say(getChatId(event), renderTable(chat));
 }
 
-// ================= DELETE SLOT =================
+// ================= DELETE =================
 
 function deleteSlot(chat, slotNumber, time, fee, label) {
   const table = chooseTable(chat, time, fee, label);
   if (!table) return { error: "Không tìm thấy bảng." };
 
   const index = Number(slotNumber) - 1;
+
   if (!Number.isInteger(index) || index < 0 || index >= table.capacity) {
     return { error: "Số slot không hợp lệ." };
   }
@@ -471,179 +521,8 @@ function deleteSlot(chat, slotNumber, time, fee, label) {
   if (!player) return { error: "Slot này đang trống." };
 
   table.slots[index] = null;
-  return { name: player.displayName, table };
-}
 
-// ================= COMMANDS =================
-
-async function handleCommand(event, chat, text, role) {
-  const chatId = getChatId(event);
-  const uid = getSenderId(event);
-  const lower = text.toLowerCase();
-
-  if (lower === ".myid" || lower === ".id") {
-    await say(chatId, `ZALO ID: ${uid}\nQUYỀN: ${role}`);
-    return true;
-  }
-
-  // Thành viên đăng ký bằng dấu chấm
-  if (text.startsWith(".") &&
-      !/^\.(bang|slot|luumau|xoa|nhac|tatnhac|luuqr|xoaqr|themg|xoagame|help|menu)\b/i.test(text)) {
-    await processRegistration(event, chat, text);
-    return true;
-  }
-
-  if (!canManage(role)) {
-    return false;
-  }
-
-  if (lower === ".bang" || lower === ".slot") {
-    await say(chatId, renderTable(chat));
-    return true;
-  }
-
-  if (lower === ".help" || lower === ".menu") {
-    await say(chatId,
-`SUN BOT MENU
-
-.luumau
-Gửi tiếp mẫu bảng để lưu
-
-.bang
-Hiện bảng slot
-
-.xoa 1 22h 3k
-Xóa slot 1
-
-.xoa 1 22h 3k B
-Xóa slot 1 bảng B
-
-.nhac 5
-Nhắc bảng mỗi 5 phút
-
-.tatnhac
-Tắt nhắc bảng
-
-.themsgame Tên game
-Thêm game
-
-.xoagame 5
-Xóa game số 5
-
-.luuqr
-Gửi lệnh rồi gửi ảnh QR
-
-.xoaqr
-Xóa QR đã lưu
-
-.myid
-Xem ID và quyền`);
-    return true;
-  }
-
-  if (lower === ".luumau") {
-    chat.waitingTemplate = true;
-    saveDB();
-    await say(chatId,
-`Gửi mẫu bảng ở tin nhắn tiếp theo.
-
-Ví dụ:
-20h | 2k | 12 | 14k 4k 2k
-23h | 3k | 12 | 21k - 6k 3k`);
-    return true;
-  }
-
-  if (lower.startsWith(".xoa ")) {
-    const m = text.match(/^\.xoa\s+(\d+)\s+(\S+)\s+(\S+)(?:\s+([A-Za-z]))?$/i);
-    if (!m) {
-      await say(chatId, "Cú pháp: .xoa 1 22h 3k\nBảng B: .xoa 1 22h 3k B");
-      return true;
-    }
-
-    const result = deleteSlot(chat, m[1], m[2], m[3], m[4]);
-    if (result.error) {
-      await say(chatId, result.error);
-    } else {
-      saveDB();
-      await say(chatId, `Đã xóa slot ${m[1]}: ${result.name}`);
-      await say(chatId, renderTable(chat));
-    }
-    return true;
-  }
-
-  if (lower.startsWith(".nhac ")) {
-    const minutes = Number(text.split(/\s+/)[1]);
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
-      await say(chatId, "Nhập số phút từ 1 đến 1440. Ví dụ: .nhac 5");
-      return true;
-    }
-
-    chat.reminderMinutes = minutes;
-    saveDB();
-    startReminder(chatId);
-    await say(chatId, `Đã bật nhắc bảng mỗi ${minutes} phút.`);
-    return true;
-  }
-
-  if (lower === ".tatnhac") {
-    stopReminder(chatId);
-    chat.reminderMinutes = 0;
-    saveDB();
-    await say(chatId, "Đã tắt nhắc bảng.");
-    return true;
-  }
-
-  if (lower === ".luuqr") {
-    if (role !== "GOLD") {
-      await say(chatId, "Chỉ KEY VÀNG mới được lưu QR.");
-      return true;
-    }
-
-    chat.waitingQR = true;
-    saveDB();
-    await say(chatId, "Gửi ảnh QR ngay tin nhắn tiếp theo để bot lưu.");
-    return true;
-  }
-
-  if (lower === ".xoaqr") {
-    if (role !== "GOLD") {
-      await say(chatId, "Chỉ KEY VÀNG mới được xóa QR.");
-      return true;
-    }
-
-    chat.qr = null;
-    saveDB();
-    await say(chatId, "Đã xóa QR.");
-    return true;
-  }
-
-  if (lower.startsWith(".themsgame ")) {
-    const game = text.slice(11).trim();
-    if (!game) {
-      await say(chatId, "Ví dụ: .themsgame Đảo Rồng");
-      return true;
-    }
-
-    db.games.push(game);
-    saveDB();
-    await say(chatId, `Đã thêm G${db.games.length} ${game}`);
-    return true;
-  }
-
-  if (lower.startsWith(".xoagame ")) {
-    const index = Number(text.split(/\s+/)[1]) - 1;
-    if (!Number.isInteger(index) || index < 0 || index >= db.games.length) {
-      await say(chatId, "Không tìm thấy game đó.");
-      return true;
-    }
-
-    const removed = db.games.splice(index, 1)[0];
-    saveDB();
-    await say(chatId, `Đã xóa game: ${removed}`);
-    return true;
-  }
-
-  return false;
+  return { name: player.displayName };
 }
 
 // ================= REMINDER =================
@@ -664,16 +543,205 @@ function startReminder(chatId) {
   if (!chat.reminderMinutes) return;
 
   reminderTimers[chatId] = setInterval(async () => {
-    const c = getChat(chatId);
-    const hasEmpty = c.tables.some(t => t.slots.some(s => !s));
+    const current = getChat(chatId);
+    const hasEmpty = current.tables.some(t => t.slots.some(s => !s));
 
     if (!hasEmpty) {
       stopReminder(chatId);
       return;
     }
 
-    await say(chatId, renderTable(c));
+    await say(chatId, renderTable(current));
   }, chat.reminderMinutes * 60 * 1000);
+}
+
+// ================= COMMANDS =================
+
+async function handleCommand(event, chat, text, role) {
+  const chatId = getChatId(event);
+  const uid = getSenderId(event);
+  const lower = text.toLowerCase();
+
+  if (lower === ".myid" || lower === ".id") {
+    await say(chatId, `ZALO ID: ${uid}\nQUYỀN: ${role}`);
+    return true;
+  }
+
+  // Đăng ký bằng dấu chấm
+  if (
+    text.startsWith(".") &&
+    !/^\.(bang|slot|luumau|xoa|nhac|tatnhac|luuqr|xoaqr|themgame|xoagame|help|menu)\b/i.test(text)
+  ) {
+    await processRegistration(event, chat, text);
+    return true;
+  }
+
+  if (!canManage(role)) return false;
+
+  if (lower === ".bang" || lower === ".slot") {
+    await say(chatId, renderTable(chat));
+    return true;
+  }
+
+  if (lower === ".help" || lower === ".menu") {
+    await say(chatId,
+`SUN BOT MENU
+
+.luumau
+Gửi mẫu bảng mới
+
+.bang
+Hiện bảng slot
+
+.xoa 1 22h 3k
+Xóa slot 1
+
+.xoa 1 22h 3k B
+Xóa slot bảng B
+
+.nhac 5
+Nhắc bảng mỗi 5 phút
+
+.tatnhac
+Tắt nhắc bảng
+
+.themsgame Tên game
+Thêm game
+
+.xoagame 5
+Xóa game số 5
+
+.luuqr
+Lưu QR (KEY VÀNG)
+
+.xoaqr
+Xóa QR (KEY VÀNG)
+
+.myid
+Xem ID và quyền`);
+    return true;
+  }
+
+  if (lower === ".luumau") {
+    chat.waitingTemplate = true;
+    saveDB();
+
+    await say(chatId,
+`Gửi mẫu bảng ở tin nhắn tiếp theo.
+
+Ví dụ:
+20h | 2k | 12 | 14k 4k 2k
+23h | 3k | 12 | 21k - 6k 3k
+
+Mẫu mới sẽ thay thế toàn bộ bảng cũ.`);
+    return true;
+  }
+
+  if (lower.startsWith(".xoa ")) {
+    const m = text.match(
+      /^\.xoa\s+(\d+)\s+(\S+)\s+(\S+)(?:\s+([A-Za-z]))?$/i
+    );
+
+    if (!m) {
+      await say(chatId, "Cú pháp: .xoa 1 22h 3k B");
+      return true;
+    }
+
+    const result = deleteSlot(chat, m[1], m[2], m[3], m[4]);
+
+    if (result.error) {
+      await say(chatId, result.error);
+    } else {
+      saveDB();
+      await say(chatId, `Đã xóa slot ${m[1]}: ${result.name}`);
+      await say(chatId, renderTable(chat));
+    }
+
+    return true;
+  }
+
+  if (lower.startsWith(".nhac ")) {
+    const minutes = Number(text.split(/\s+/)[1]);
+
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      await say(chatId, "Nhập số phút từ 1 đến 1440. Ví dụ: .nhac 5");
+      return true;
+    }
+
+    chat.reminderMinutes = minutes;
+    saveDB();
+    startReminder(chatId);
+
+    await say(chatId, `Đã bật nhắc bảng mỗi ${minutes} phút.`);
+    return true;
+  }
+
+  if (lower === ".tatnhac") {
+    stopReminder(chatId);
+    chat.reminderMinutes = 0;
+    saveDB();
+
+    await say(chatId, "Đã tắt nhắc bảng.");
+    return true;
+  }
+
+  if (lower === ".luuqr") {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được lưu QR.");
+      return true;
+    }
+
+    chat.waitingQR = true;
+    saveDB();
+
+    await say(chatId, "Gửi ảnh QR ngay tin nhắn tiếp theo để bot lưu.");
+    return true;
+  }
+
+  if (lower === ".xoaqr") {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được xóa QR.");
+      return true;
+    }
+
+    chat.qr = null;
+    saveDB();
+
+    await say(chatId, "Đã xóa QR.");
+    return true;
+  }
+
+  if (lower.startsWith(".themsgame ")) {
+    const game = text.slice(".themsgame".length).trim();
+
+    if (!game) {
+      await say(chatId, "Ví dụ: .themsgame Đảo Rồng");
+      return true;
+    }
+
+    db.games.push(game);
+    saveDB();
+
+    await say(chatId, `Đã thêm G${db.games.length} ${game}`);
+    return true;
+  }
+
+  if (lower.startsWith(".xoagame ")) {
+    const index = Number(text.split(/\s+/)[1]) - 1;
+
+    if (!Number.isInteger(index) || index < 0 || index >= db.games.length) {
+      await say(chatId, "Không tìm thấy game đó.");
+      return true;
+    }
+
+    const removed = db.games.splice(index, 1)[0];
+    saveDB();
+
+    await say(chatId, `Đã xóa game: ${removed}`);
+    return true;
+  }
+
+  return false;
 }
 
 // ================= EVENT HANDLER =================
@@ -689,7 +757,7 @@ async function handleEvent(event) {
   const chat = getChat(chatId);
   const photo = getPhoto(event);
 
-  // Chờ nhận mẫu bảng
+  // Nhận mẫu mới
   if (chat.waitingTemplate && text) {
     const tables = parseTemplate(text);
     chat.waitingTemplate = false;
@@ -703,12 +771,13 @@ async function handleEvent(event) {
 
     chat.tables = tables;
     saveDB();
-    await say(chatId, `Đã lưu ${tables.length} bảng.`);
+
+    await say(chatId, `Đã lưu ${tables.length} bảng mới. Bảng cũ đã được thay thế.`);
     await say(chatId, renderTable(chat));
     return;
   }
 
-  // Chờ nhận QR
+  // Nhận QR
   if (chat.waitingQR && photo) {
     if (role !== "GOLD") {
       chat.waitingQR = false;
@@ -719,26 +788,27 @@ async function handleEvent(event) {
     chat.qr = photo;
     chat.waitingQR = false;
     saveDB();
+
     await say(chatId, "Đã lưu QR thành công.");
     return;
   }
 
-  // Có người yêu cầu QR
-if (/\b(qr|mã qr|ma qr|xin qr|gửi qr|gui qr)\b/i.test(text)) {
-  if (chat.qr) {
-    await sendPhoto(chatId, chat.qr);
-    await say(chatId, "Custom HV chuyển khoản + bill để có slot nhá ❤️");
-  } else {
-    await say(chatId, "Box chưa có QR.");
+  // Yêu cầu QR
+  if (/\b(qr|mã qr|ma qr|xin qr|gửi qr|gui qr)\b/i.test(text)) {
+    if (chat.qr) {
+      await sendPhoto(chatId, chat.qr);
+      await say(chatId, "Custom HV chuyển khoản + bill để có slot nhá ❤️");
+    } else {
+      await say(chatId, "Box chưa có QR.");
+    }
+    return;
   }
-  return;
-}
 
-  // Lệnh quản lý
+  // Lệnh quản lý và đăng ký
   const handled = await handleCommand(event, chat, text, role);
   if (handled) return;
 
-  // Tag đăng ký
+  // Đăng ký bằng cách tag
   if (text.startsWith("@") && getMentions(event).length) {
     await processRegistration(event, chat, text);
     return;
@@ -746,29 +816,14 @@ if (/\b(qr|mã qr|ma qr|xin qr|gửi qr|gui qr)\b/i.test(text)) {
 
   // Member không được dùng lệnh quản lý
   if (text.startsWith(".")) {
-    await say(chatId, "Bạn chỉ được dùng .myid và đăng ký slot nha 😆");
+    await say(chatId, "Bạn chỉ được dùng .myid và đăng ký slot nha.");
     return;
   }
 
-  // Chat thường: trả lời vui
-  if (/\b(hello|hi|chào|alo|ad ơi|bot ơi)\b/i.test(text)) {
-    await say(chatId, "Có SUN BOT đây 😎 cần đăng ký slot thì tag tên + giờ + giá nha!");
-    return;
-  }
-
-  if (/\b(còn slot|con slot|xin slot|đăng ký|dang ky)\b/i.test(text)) {
-    await say(chatId, "Muốn đăng ký thì nhập: .Tên 22h 3k hoặc tag người chơi nha 😆");
-    return;
-  }
-
+  // Chat bình thường: báo giờ còn slot
   if (text) {
-    const replies = [
-      "Ủa gì dạ 😆",
-      "SUN BOT đang canh slot nha 🗿",
-      "Nói gì nói rõ coi :))",
-      "Có gì đăng ký slot đi bạn ơi 😎"
-    ];
-    await say(chatId, replies[Math.floor(Math.random() * replies.length)]);
+    await say(chatId, renderAvailableSlots(chat));
+    return;
   }
 }
 
@@ -809,7 +864,7 @@ app.post("/webhook", async (req, res) => {
 
 async function registerWebhook() {
   if (!WEBHOOK_URL) {
-    console.log("Chua co WEBHOOK_URL, bo qua dang ky webhook.");
+    console.log("CHUA CO WEBHOOK_URL");
     return;
   }
 
@@ -818,9 +873,10 @@ async function registerWebhook() {
       url: `${WEBHOOK_URL}/webhook`,
       secret_token: SECRET
     });
+
     console.log("WEBHOOK RESULT:", JSON.stringify(result));
   } catch (e) {
-    console.error("WEBHOOK REGISTER ERROR:", e.response?.data || e.message);
+    console.error("WEBHOOK REGISTER:", e.response?.data || e.message);
   }
 }
 
