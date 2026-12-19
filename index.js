@@ -297,7 +297,7 @@ async function sendQR(chatId) {
     await api("sendPhoto", {
       chat_id: String(chatId),
       photo,
-      caption: "☀️ QR THANH TOÁN SUN"
+      caption: "☀️ Custom HV chuyển khoản + bill để có slot nhá "
     });
   } catch (e) {
     console.error("QR SEND ERROR:", e.response?.data || e.message);
