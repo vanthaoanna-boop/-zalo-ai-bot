@@ -3,7 +3,11 @@ const express = require("express");
 const axios = require("axios");
 const fs = require("fs");
 const path = require("path");
+const dns = require("dns");
 const { Resvg } = require("@resvg/resvg-js");
+
+// Ưu tiên IPv4
+dns.setDefaultResultOrder("ipv4first");
 
 const app = express();
 app.use(express.json({ limit: "20mb" }));
@@ -30,7 +34,6 @@ const DB_FILE = path.join(DATA_DIR, "database.json");
 const OUTPUT_DIR = path.join(DATA_DIR, "generated");
 
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-
 app.use("/generated", express.static(OUTPUT_DIR));
 
 // ================= DATABASE =================
@@ -57,7 +60,6 @@ function loadDB() {
       "Đảo Sa Mạc",
       "Đảo Thế Kỷ"
     ];
-
     return data;
   } catch (e) {
     console.error("LOI DATABASE:", e.message);
@@ -87,7 +89,6 @@ function getChat(chatId) {
   if (chat.waitingScoreImage === undefined) {
     chat.waitingScoreImage = null;
   }
-
   return chat;
 }
 
@@ -107,7 +108,8 @@ function canManage(role) {
 
 async function api(method, data) {
   const res = await axios.post(`${API}/${method}`, data, {
-    timeout: 30000
+    timeout: 30000,
+    family: 4
   });
   return res.data;
 }
@@ -176,8 +178,7 @@ function findImageUrl(value) {
   if (!value) return null;
 
   if (typeof value === "string") {
-    if (/^https?:\/\//i.test(value)) return value;
-    return null;
+    return /^https?:\/\//i.test(value) ? value : null;
   }
 
   if (Array.isArray(value)) {
@@ -212,7 +213,6 @@ function findImageUrl(value) {
 
 function getPhoto(event) {
   const m = getMessage(event);
-
   return findImageUrl(
     m.photo ||
     m.photos ||
@@ -289,8 +289,7 @@ const NUMBERS = [
 ];
 
 function splitPrize(text) {
-  return String(text || "")
-    .trim()
+  return String(text || "").trim()
     .split(/[\s-]+/)
     .filter(Boolean)
     .slice(0, 3);
@@ -316,7 +315,6 @@ function parseTemplate(text) {
 
   for (const line of lines) {
     const parts = line.split("|").map(x => x.trim());
-
     if (parts.length < 4) continue;
 
     const time = normalizeTime(parts[0]);
@@ -325,11 +323,9 @@ function parseTemplate(text) {
     const prizes = splitPrize(parts.slice(3).join(" "));
 
     if (
-      !time ||
-      !fee ||
+      !time || !fee ||
       !Number.isInteger(capacity) ||
-      capacity < 1 ||
-      capacity > 50 ||
+      capacity < 1 || capacity > 50 ||
       prizes.length !== 3
     ) continue;
 
@@ -337,7 +333,6 @@ function parseTemplate(text) {
   }
 
   const groups = {};
-
   for (const table of tables) {
     const key = `${table.time}|${table.fee.toLowerCase()}`;
     groups[key] ||= [];
@@ -367,7 +362,6 @@ function renderTable(chat) {
 
   for (const table of chat.tables) {
     const key = `${table.fee}|${table.prizes.join("|")}`;
-
     if (!prizeSeen.has(key)) {
       prizeSeen.add(key);
       lines.push(`${table.fee} 🍀 ${table.prizes.join(" - ")}`);
@@ -378,7 +372,6 @@ function renderTable(chat) {
 
   for (const table of chat.tables) {
     const label = table.label ? ` ${table.label}` : "";
-
     lines.push(
       `${displayTime(table.time)} ${timeIcon(table.time)} ${table.fee}${label}`
     );
@@ -386,7 +379,6 @@ function renderTable(chat) {
     for (let i = 0; i < table.capacity; i++) {
       const player = table.slots[i];
       const number = NUMBERS[i] || `${i + 1}.`;
-
       lines.push(player ? `${number} ${player.displayName}` : number);
     }
 
@@ -394,15 +386,11 @@ function renderTable(chat) {
   }
 
   lines.push("");
-
-  db.games.forEach((game, i) => {
-    lines.push(`G${i + 1} ${game}`);
-  });
-
+  db.games.forEach((game, i) => lines.push(`G${i + 1} ${game}`));
   return lines.join("\n");
 }
 
-// ================= AVAILABLE SLOT MESSAGE =================
+// ================= AVAILABLE SLOT =================
 
 function renderAvailableSlots(chat) {
   const lines = [
@@ -422,7 +410,6 @@ function renderAvailableSlots(chat) {
     for (const table of available) {
       const remaining = table.slots.filter(slot => !slot).length;
       const label = table.label ? ` ${table.label}` : "";
-
       lines.push(
         `• ${displayTime(table.time)}-${table.fee}${label}: còn ${remaining} slot`
       );
@@ -431,7 +418,7 @@ function renderAvailableSlots(chat) {
 
   lines.push(
     "",
-    "Thượng đế gõ giờ muốn lên (VD: qr lên 13h), em gửi qr đăng ký liền .",
+    "Thượng đế gõ giờ muốn lên (VD: qr lên 13h), em gửi qr đăng ký liền.",
     "Rất mong được đồng hành cùng thượng đế ạ ❤️"
   );
 
@@ -472,9 +459,7 @@ function addRegistration(table, uid, displayName) {
 
   table.slots[index] = {
     uid: String(uid),
-    displayName: number > 1
-      ? `${displayName} ${number}`
-      : displayName
+    displayName: number > 1 ? `${displayName} ${number}` : displayName
   };
 
   return index + 1;
@@ -482,7 +467,6 @@ function addRegistration(table, uid, displayName) {
 
 function parseRegistration(text) {
   const clean = text.replace(/^\./, "").trim();
-
   const match = clean.match(
     /^(.+?)\s+(\d{1,2}(?:h|:\d{0,2}))\s+(\S+)(?:\s+([A-Za-z]))?$/i
   );
@@ -501,9 +485,7 @@ async function processRegistration(event, chat, text) {
   const mentions = getMentions(event);
   const mention = mentions[0];
 
-  let parsed;
-  let uid;
-  let name;
+  let parsed, uid, name;
 
   if (text.startsWith("@") && mention) {
     const match = text.match(
@@ -520,7 +502,6 @@ async function processRegistration(event, chat, text) {
       fee: match[2],
       label: match[3] ? match[3].toUpperCase() : null
     };
-
     uid = mention.uid;
     name = mention.name || "Thành viên";
   } else {
@@ -530,20 +511,17 @@ async function processRegistration(event, chat, text) {
   }
 
   if (!parsed || !uid) {
-    await say(getChatId(event),
-      "Sai cú pháp đăng ký.\nVí dụ: .Minh tien 22h 3k");
+    await say(getChatId(event), "Sai cú pháp đăng ký.\nVí dụ: .Minh tien 22h 3k");
     return;
   }
 
   const table = chooseTable(chat, parsed.time, parsed.fee, parsed.label);
-
   if (!table) {
     await say(getChatId(event), "Không tìm thấy bảng giờ và giá này.");
     return;
   }
 
   const slot = addRegistration(table, uid, name || parsed.name);
-
   if (!slot) {
     await say(getChatId(event), "Bảng này đã đầy slot rồi.");
     return;
@@ -564,7 +542,6 @@ function deleteSlot(chat, slotNumber, time, fee, label) {
   if (!table) return { error: "Không tìm thấy bảng." };
 
   const index = Number(slotNumber) - 1;
-
   if (!Number.isInteger(index) || index < 0 || index >= table.capacity) {
     return { error: "Số slot không hợp lệ." };
   }
@@ -573,7 +550,6 @@ function deleteSlot(chat, slotNumber, time, fee, label) {
   if (!player) return { error: "Slot này đang trống." };
 
   table.slots[index] = null;
-
   return { name: player.displayName };
 }
 
@@ -590,7 +566,6 @@ function stopReminder(chatId) {
 
 function startReminder(chatId) {
   stopReminder(chatId);
-
   const chat = getChat(chatId);
   if (!chat.reminderMinutes) return;
 
@@ -609,6 +584,10 @@ function startReminder(chatId) {
 
 // ================= GEMINI AI =================
 
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 async function geminiRequest(parts) {
   if (!GEMINI_API_KEY) {
     throw new Error("Chưa cấu hình GEMINI_API_KEY trên Render.");
@@ -617,7 +596,7 @@ async function geminiRequest(parts) {
   const url =
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-  const response = await axios.post(url, {
+  const payload = {
     contents: [{
       role: "user",
       parts
@@ -651,32 +630,63 @@ async function geminiRequest(parts) {
         required: ["rows", "unclear", "note"]
       }
     }
-  }, {
-    headers: {
-      "x-goog-api-key": GEMINI_API_KEY,
-      "Content-Type": "application/json"
-    },
-    timeout: 120000
-  });
+  };
 
-  const candidate = response.data?.candidates?.[0];
-  const output = candidate?.content?.parts
-    ?.map(p => p.text || "")
-    .join("");
+  let lastError;
 
-  if (!output) {
-    throw new Error("Gemini không trả dữ liệu.");
+  // Thử tối đa 3 lần nếu kết nối bị gián đoạn
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await axios.post(url, payload, {
+        headers: {
+          "x-goog-api-key": GEMINI_API_KEY,
+          "Content-Type": "application/json"
+        },
+        timeout: 120000,
+        family: 4,
+        transitional: {
+          clarifyTimeoutError: true
+        }
+      });
+
+      const candidate = response.data?.candidates?.[0];
+      const output = candidate?.content?.parts
+        ?.map(p => p.text || "")
+        .join("");
+
+      if (!output) {
+        throw new Error("Gemini không trả dữ liệu.");
+      }
+
+      return JSON.parse(output);
+
+    } catch (e) {
+      lastError = e;
+
+      const networkError = [
+        "ETIMEDOUT",
+        "ECONNRESET",
+        "EAI_AGAIN",
+        "ECONNABORTED",
+        "ENETUNREACH"
+      ].includes(e.code);
+
+      if (!networkError || attempt === 3) {
+        throw e;
+      }
+
+      console.log(`GEMINI RETRY ${attempt}/3:`, e.code || e.message);
+      await wait(attempt * 3000);
+    }
   }
 
-  return JSON.parse(output);
+  throw lastError;
 }
 
 async function testGemini() {
-  const result = await geminiRequest([{
+  return geminiRequest([{
     text: "Trả về JSON đúng cấu trúc: rows là mảng rỗng, unclear là mảng rỗng, note là OK."
   }]);
-
-  return result;
 }
 
 async function downloadImage(url) {
@@ -687,11 +697,11 @@ async function downloadImage(url) {
   const response = await axios.get(url, {
     responseType: "arraybuffer",
     timeout: 30000,
-    maxContentLength: 15 * 1024 * 1024
+    maxContentLength: 15 * 1024 * 1024,
+    family: 4
   });
 
   const contentType = String(response.headers["content-type"] || "");
-
   if (!contentType.startsWith("image/")) {
     throw new Error("Đường dẫn Zalo không trả về dữ liệu ảnh.");
   }
@@ -711,12 +721,12 @@ async function readScoreImage(imageUrl, timeLabel) {
       text:
 `Bạn là hệ thống đọc bảng điểm Free Fire từ ảnh.
 
-Hãy đọc chính xác tất cả hàng dữ liệu trong bảng.
+Đọc chính xác tất cả hàng dữ liệu trong bảng.
 Giữ nguyên tên team, không tự sửa chính tả.
 Đọc đúng các cột Team, Elims, By, PTS.
 Rank là thứ hạng của team nếu ảnh có thể hiện.
-Không tự tính lại điểm, không tự suy luận số bị mờ.
-Nếu không đọc được một trường, ghi "KHONG_RO" cho trường đó và ghi rõ trong unclear.
+Không tự tính lại điểm, không suy luận số bị mờ.
+Nếu không đọc được trường nào, ghi "KHONG_RO" và ghi rõ trong unclear.
 Không thêm team không có trong ảnh.
 Thời gian bảng: ${timeLabel}
 
@@ -768,14 +778,6 @@ function buildLeaderboardSvg(rows, timeLabel, games) {
   const mapHeight = 190;
   const height = headerHeight + tableHeight + mapHeight + 70;
 
-  const columns = {
-    rank: 100,
-    team: 440,
-    elims: 180,
-    by: 150,
-    pts: 150
-  };
-
   let svg = `
   <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
   <defs>
@@ -783,10 +785,6 @@ function buildLeaderboardSvg(rows, timeLabel, games) {
       <stop offset="0%" stop-color="#111827"/>
       <stop offset="55%" stop-color="#172554"/>
       <stop offset="100%" stop-color="#090f1f"/>
-    </linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#fef3c7"/>
-      <stop offset="100%" stop-color="#d97706"/>
     </linearGradient>
   </defs>
 
@@ -907,7 +905,6 @@ async function createLeaderboard(rows, timeLabel, games) {
   const filePath = path.join(OUTPUT_DIR, fileName);
 
   fs.writeFileSync(filePath, png);
-
   return `${WEBHOOK_URL}/generated/${fileName}`;
 }
 
@@ -961,7 +958,7 @@ Bạn hãy gửi ảnh rõ hơn hoặc kiểm tra lại bảng điểm.`);
     await sendPhoto(chatId, image);
 
   } catch (e) {
-    console.error("SCORE AI ERROR:", e.response?.data || e.message);
+    console.error("SCORE AI ERROR:", e.response?.data || e.stack || e.message);
 
     const status = e.response?.status;
     let message = "Không đọc được ảnh bảng điểm.";
@@ -975,9 +972,11 @@ Bạn hãy gửi ảnh rõ hơn hoặc kiểm tra lại bảng điểm.`);
     } else if (status === 429) {
       message = "Gemini đang hết quota hoặc vượt giới hạn sử dụng.";
     } else if (status === 404) {
-      message = "Không tìm thấy model Gemini. Hãy kiểm tra GEMINI_MODEL trên Render.";
-    } else if (e.message) {
-      message = e.message;
+      message = "Không tìm thấy model Gemini. Kiểm tra GEMINI_MODEL.";
+    } else {
+      message = e.code
+        ? `Lỗi kết nối ${e.code}: ${e.message}`
+        : e.message;
     }
 
     await say(chatId, `Lỗi đọc bảng điểm: ${message}`);
@@ -996,7 +995,6 @@ async function handleCommand(event, chat, text, role) {
     return true;
   }
 
-  // Kiểm tra Gemini
   if (lower === ".testai") {
     if (!canManage(role)) {
       await say(chatId, "Bạn không có quyền dùng lệnh này.");
@@ -1009,15 +1007,14 @@ async function handleCommand(event, chat, text, role) {
       await testGemini();
       await say(chatId, `Kết nối Gemini thành công!\nModel: ${GEMINI_MODEL}`);
     } catch (e) {
-      console.error("TEST AI:", e.response?.data || e.message);
+      console.error("TEST AI:", e.response?.data || e.stack || e.message);
       await say(chatId,
-        `Gemini chưa hoạt động.\nHTTP: ${e.response?.status || "Không rõ"}\nLỗi: ${e.response?.data?.error?.message || e.message}`);
+        `Gemini chưa hoạt động.\nHTTP: ${e.response?.status || "Không rõ"}\nMã lỗi: ${e.code || "Không rõ"}\nLỗi: ${e.response?.data?.error?.message || e.message}`);
     }
 
     return true;
   }
 
-  // Bắt đầu bảng điểm
   if (lower.startsWith(".bangdiem")) {
     if (!canManage(role)) {
       await say(chatId, "Bạn không có quyền dùng lệnh này.");
@@ -1064,12 +1061,10 @@ Dùng .huybangdiem nếu muốn hủy.`);
 
     chat.waitingScoreImage = null;
     saveDB();
-
     await say(chatId, "Đã hủy chế độ tạo bảng điểm.");
     return true;
   }
 
-  // Đăng ký bằng dấu chấm
   if (
     text.startsWith(".") &&
     !/^\.(bang|slot|luumau|xoa|nhac|tatnhac|luuqr|xoaqr|themgame|xoagame|help|menu|testai|bangdiem|huybangdiem)\b/i.test(text)
@@ -1191,7 +1186,6 @@ Mẫu mới sẽ thay thế toàn bộ bảng cũ.`);
     stopReminder(chatId);
     chat.reminderMinutes = 0;
     saveDB();
-
     await say(chatId, "Đã tắt nhắc bảng.");
     return true;
   }
@@ -1204,7 +1198,6 @@ Mẫu mới sẽ thay thế toàn bộ bảng cũ.`);
 
     chat.waitingQR = true;
     saveDB();
-
     await say(chatId, "Gửi ảnh QR ngay tin nhắn tiếp theo để bot lưu.");
     return true;
   }
@@ -1217,7 +1210,6 @@ Mẫu mới sẽ thay thế toàn bộ bảng cũ.`);
 
     chat.qr = null;
     saveDB();
-
     await say(chatId, "Đã xóa QR.");
     return true;
   }
@@ -1232,7 +1224,6 @@ Mẫu mới sẽ thay thế toàn bộ bảng cũ.`);
 
     db.games.push(game);
     saveDB();
-
     await say(chatId, `Đã thêm G${db.games.length} ${game}`);
     return true;
   }
@@ -1247,7 +1238,6 @@ Mẫu mới sẽ thay thế toàn bộ bảng cũ.`);
 
     const removed = db.games.splice(index, 1)[0];
     saveDB();
-
     await say(chatId, `Đã xóa game: ${removed}`);
     return true;
   }
@@ -1326,23 +1316,19 @@ async function handleEvent(event) {
     return;
   }
 
-  // Lệnh quản lý và đăng ký
   const handled = await handleCommand(event, chat, text, role);
   if (handled) return;
 
-  // Đăng ký bằng cách tag
   if (text.startsWith("@") && getMentions(event).length) {
     await processRegistration(event, chat, text);
     return;
   }
 
-  // Member không được dùng lệnh quản lý
   if (text.startsWith(".")) {
     await say(chatId, "Bạn chỉ được dùng .myid và đăng ký slot nha.");
     return;
   }
 
-  // Chat bình thường: báo giờ còn slot
   if (text) {
     await say(chatId, renderAvailableSlots(chat));
     return;
