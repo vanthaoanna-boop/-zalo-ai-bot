@@ -1,11 +1,15 @@
+
 {
-  "name": "zalo-ai-bot",
+  "name": "sun-bot",
   "version": "1.0.0",
-  "main": "index.js",
+  "type": "module",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "express": "^5.1.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
