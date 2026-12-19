@@ -379,7 +379,7 @@ function renderAvailableSlots(chat) {
 
   lines.push(
     "",
-    "Thượng đế gõ giờ muốn lên (VD: lên 13h), em báo thông tin phí liền ạ.",
+    "Thượng đế gõ giờ muốn lên (VD: qr lên 13h), em gửi qr đăng ký liền .",
     "Rất mong được đồng hành cùng thượng đế ạ ❤️"
   );
 
