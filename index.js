@@ -7,11 +7,11 @@ const path = require("path");
 const app = express();
 app.use(express.json({ limit: "15mb" }));
 
-// ================= CẤU HÌNH =================
+// ================= CONFIG =================
 
 const TOKEN = process.env.ZALO_BOT_TOKEN || process.env.BOT_TOKEN;
 const SECRET = process.env.ZALO_SECRET || process.env.WEBHOOK_SECRET;
-const WEBHOOK_URL = (process.env.WEBHOOK_URL || "").replace(/\/$/, "");
+const WEBHOOK_URL = (process.env.WEBHOOK_URL || "").replace(/\/+$/, "");
 const PORT = process.env.PORT || 3000;
 
 const GOLD = (process.env.GOLD_UIDS || "")
@@ -22,22 +22,20 @@ const SILVER = (process.env.SILVER_UIDS || "")
 
 const DATA_DIR = process.env.DATA_DIR || "./data";
 const DB_FILE = path.join(DATA_DIR, "database.json");
-const QR_FILE = path.join(DATA_DIR, "qr-image");
+const QR_DIR = path.join(DATA_DIR, "qr");
 
 if (!TOKEN || !SECRET || !WEBHOOK_URL) {
-  console.error("THIEU ZALO_BOT_TOKEN, ZALO_SECRET HOAC WEBHOOK_URL");
+  console.error("THIEU TOKEN / SECRET / WEBHOOK_URL");
   process.exit(1);
 }
 
 if (SECRET.length < 8 || SECRET.length > 256) {
-  console.error("ZALO_SECRET phai dai tu 8 den 256 ky tu");
+  console.error("SECRET phai dai tu 8 den 256 ky tu");
   process.exit(1);
 }
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
-fs.mkdirSync(QR_FILE, { recursive: true });
-
-app.use("/qr", express.static(QR_FILE));
+fs.mkdirSync(QR_DIR, { recursive: true });
+app.use("/qr", express.static(QR_DIR));
 
 const API = `https://bot-api.zaloplatforms.com/bot${TOKEN}`;
 
@@ -50,10 +48,10 @@ try {
     db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
   }
 } catch (e) {
-  console.error("Loi doc database:", e.message);
+  console.error("DATABASE ERROR:", e.message);
 }
 
-if (!db.chats) db.chats = {};
+db.chats ||= {};
 
 function saveDB() {
   const temp = DB_FILE + ".tmp";
@@ -61,68 +59,44 @@ function saveDB() {
   fs.renameSync(temp, DB_FILE);
 }
 
-function getChat(chatId) {
-  if (!db.chats[chatId]) {
-    db.chats[chatId] = { boards: {}, waitingQR: [] };
-  }
-  return db.chats[chatId];
+function getChat(id) {
+  db.chats[id] ||= { boards: {}, waitingQR: [] };
+  return db.chats[id];
 }
 
-// ================= ZALO API =================
+// ================= API =================
 
 async function api(method, data) {
-  const response = await axios.post(`${API}/${method}`, data, {
+  const r = await axios.post(`${API}/${method}`, data, {
     timeout: 20000
   });
 
-  if (!response.data || response.data.ok !== true) {
-    throw new Error(
-      response.data?.description ||
-      JSON.stringify(response.data)
-    );
+  if (!r.data || r.data.ok !== true) {
+    throw new Error(r.data?.description || JSON.stringify(r.data));
   }
 
-  return response.data.result;
+  return r.data.result;
 }
 
 async function say(chatId, text) {
-  if (!chatId) return;
   try {
     await api("sendMessage", {
       chat_id: String(chatId),
       text: String(text).slice(0, 2000)
     });
   } catch (e) {
-    console.error("SEND MESSAGE ERROR:", e.response?.data || e.message);
+    console.error("SEND ERROR:", e.response?.data || e.message);
   }
 }
 
-async function sendQR(chatId) {
-  if (!db.qr || !db.qr.file) {
-    return say(chatId, "Chua co QR thanh toan. Vui long lien he quan ly.");
-  }
-
-  const photoUrl = `${WEBHOOK_URL}/qr/${encodeURIComponent(db.qr.file)}`;
-
-  try {
-    await api("sendPhoto", {
-      chat_id: String(chatId),
-      photo: photoUrl,
-      caption: "QR THANH TOAN SUN"
-    });
-  } catch (e) {
-    console.error("SEND QR ERROR:", e.response?.data || e.message);
-    await say(chatId, "Gui QR that bai. Quan ly kiem tra lai bot.");
-  }
-}
-
-// ================= QUYỀN =================
+// ================= ROLE =================
 
 function getRole(uid) {
   uid = String(uid || "");
 
   if (GOLD.includes(uid)) return "GOLD";
   if (SILVER.includes(uid)) return "SILVER";
+
   return "MEMBER";
 }
 
@@ -130,32 +104,30 @@ function canManage(role) {
   return role === "GOLD" || role === "SILVER";
 }
 
-// ================= BẢNG CUSTOM =================
+// ================= BOARD =================
 
-function boardText(board) {
-  const slots = board.slots.map((s, i) => {
-    return `${String(i + 1).padStart(2, "0")}. ${s ? s.name : "Trống"}`;
-  });
+function boardText(b) {
+  const count = b.slots.filter(Boolean).length;
 
-  const count = board.slots.filter(Boolean).length;
-  const status = !board.open ? "ĐÃ ĐÓNG" :
-    count >= 12 ? "ĐÃ ĐỦ 12/12" : "ĐANG NHẬN SLOT";
+  const slots = b.slots.map((s, i) =>
+    `${i + 1}. ${s ? s.name : "Trống"}`
+  );
 
   return [
-    `SUN CUSTOM FF`,
-    `Bảng: ${board.id} - ${board.name}`,
-    `Giờ: ${board.time}`,
-    `Lệ phí: ${board.fee}`,
-    `Map: ${board.map}`,
-    `Top 1: ${board.prizes[0]}`,
-    `Top 2: ${board.prizes[1]}`,
-    `Top 3: ${board.prizes[2]}`,
-    `Trạng thái: ${status}`,
+    "SUN CUSTOM FF",
+    `Bảng: ${b.id} - ${b.name}`,
+    `Giờ: ${b.time}`,
+    `Lệ phí: ${b.fee}`,
+    `Map: ${b.map}`,
+    `Top 1: ${b.prizes[0]}`,
+    `Top 2: ${b.prizes[1]}`,
+    `Top 3: ${b.prizes[2]}`,
+    `Trạng thái: ${b.open ? "ĐANG MỞ" : "ĐÃ ĐÓNG"}`,
     `Slot: ${count}/12`,
-    `----------------`,
+    "----------------",
     ...slots,
-    `----------------`,
-    `Nhắc bảng: ${board.reminderEnabled ? board.reminderMinutes + " phút/lần" : "Đã tắt"}`
+    "----------------",
+    `Nhắc bảng: ${b.reminderEnabled ? b.reminderMinutes + " phút/lần" : "Tắt"}`
   ].join("\n");
 }
 
@@ -164,52 +136,53 @@ function findBoard(chat, id) {
 }
 
 function createBoard(chat, parts) {
-  const [
-    id, name, time, fee, map, p1, p2, p3
-  ] = parts;
+  const [id, name, time, fee, map, p1, p2, p3] = parts;
 
   if (!id || !name || !time || !fee || !map || !p1 || !p2 || !p3) {
-    return "Sai cú pháp.\n.taobang ID|Tên|Giờ|Lệ phí|Map|Top1|Top2|Top3";
+    return "Sai cú pháp:\n.taobang B01|Tên|Giờ|Lệ phí|Map|Top1|Top2|Top3";
   }
 
-  const key = id.trim().toUpperCase();
+  const key = id.toUpperCase();
 
   if (chat.boards[key]) return "ID bảng đã tồn tại.";
 
   chat.boards[key] = {
     id: key,
-    name: name.trim(),
-    time: time.trim(),
-    fee: fee.trim(),
-    map: map.trim(),
-    prizes: [p1.trim(), p2.trim(), p3.trim()],
+    name,
+    time,
+    fee,
+    map,
+    prizes: [p1, p2, p3],
     slots: Array(12).fill(null),
     open: true,
     reminderEnabled: true,
     reminderMinutes: 10,
-    nextReminderAt: Date.now() + 10 * 60000,
-    createdAt: Date.now()
+    nextReminderAt: Date.now() + 600000
   };
 
   saveDB();
-  return `Đã tạo bảng ${key}.\nMặc định nhắc mỗi 10 phút.\nDùng .nhac ${key} 5 để đổi chu kỳ.\n\n${boardText(chat.boards[key])}`;
+
+  return "ĐÃ TẠO BẢNG!\nMặc định nhắc mỗi 10 phút.\n\n" +
+    boardText(chat.boards[key]);
 }
 
-// ================= XOÁ SLOT =================
+// ================= DELETE SLOT =================
 
 function parseSlots(input) {
   const result = new Set();
 
-  for (const part of input.split(",")) {
-    const p = part.trim();
-
+  for (const p of input.split(",")) {
     if (/^\d+-\d+$/.test(p)) {
       const [a, b] = p.split("-").map(Number);
+
       if (a < 1 || b > 12 || a > b) return null;
+
       for (let i = a; i <= b; i++) result.add(i);
     } else if (/^\d+$/.test(p)) {
       const n = Number(p);
+
       if (n < 1 || n > 12) return null;
+
       result.add(n);
     } else {
       return null;
@@ -220,15 +193,15 @@ function parseSlots(input) {
 }
 
 function deleteSlots(board, input) {
-  const slots = parseSlots(input);
+  const selected = parseSlots(input);
 
-  if (!slots) {
-    return "Slot khong hop le.\nVi du: .xoa B01 1-12";
+  if (!selected) {
+    return "Slot không hợp lệ.\nVí dụ: .xoa B01 1-12";
   }
 
   const removed = [];
 
-  for (const n of slots) {
+  for (const n of selected) {
     const old = board.slots[n - 1];
 
     if (old) {
@@ -240,114 +213,121 @@ function deleteSlots(board, input) {
   saveDB();
 
   return removed.length
-    ? `Da xoa slot: ${slots.join(", ")}\n${removed.join("\n")}\n\n${boardText(board)}`
-    : "Cac slot duoc chon dang trong.";
+    ? `Đã xoá:\n${removed.join("\n")}\n\n${boardText(board)}`
+    : "Các slot đã chọn đang trống.";
 }
 
 // ================= QR =================
 
-function extractImageUrl(event) {
-  const m = event?.message || {};
+function getImageUrl(event) {
+  const m = event.message || {};
+
   const candidates = [
     m.photo,
     m.photo_url,
     m.image,
     m.image_url,
-    m.url,
     m.attachments?.[0]?.url,
-    m.attachments?.[0]?.payload?.url,
-    m.attachments?.[0]?.photo?.url,
-    m.attachments?.[0]?.image?.url
+    m.attachments?.[0]?.payload?.url
   ];
 
-  for (const item of candidates) {
-    if (typeof item === "string" && /^https:\/\//i.test(item)) {
-      return item;
-    }
+  for (const x of candidates) {
+    if (typeof x === "string" && x.startsWith("https://")) return x;
 
-    if (item && typeof item === "object") {
-      const url = item.url || item.file_url;
-      if (typeof url === "string" && /^https:\/\//i.test(url)) {
-        return url;
-      }
+    if (x && typeof x === "object") {
+      const url = x.url || x.file_url;
+      if (typeof url === "string" && url.startsWith("https://")) return url;
     }
   }
 
   return null;
 }
 
-async function saveQRFromUrl(url) {
-  const response = await axios.get(url, {
+async function saveQR(url) {
+  const r = await axios.get(url, {
     responseType: "arraybuffer",
     timeout: 30000,
     maxContentLength: 10 * 1024 * 1024
   });
 
-  const contentType = String(response.headers["content-type"] || "");
-
-  const extensions = {
+  const types = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif"
+    "image/webp": ".webp"
   };
 
-  const ext = extensions[contentType.split(";")[0]];
+  const type = String(r.headers["content-type"] || "").split(";")[0];
+  const ext = types[type];
 
-  if (!ext) throw new Error("Lien ket khong phai anh JPG, PNG, WEBP hoac GIF.");
+  if (!ext) throw new Error("Ảnh không đúng định dạng.");
+
+  for (const f of fs.readdirSync(QR_DIR)) {
+    fs.unlinkSync(path.join(QR_DIR, f));
+  }
 
   const file = `sun-qr${ext}`;
 
-  for (const old of fs.readdirSync(QR_FILE)) {
-    fs.unlinkSync(path.join(QR_FILE, old));
-  }
+  fs.writeFileSync(path.join(QR_DIR, file), r.data);
 
-  fs.writeFileSync(path.join(QR_FILE, file), response.data);
-
-  db.qr = { file, updatedAt: Date.now() };
+  db.qr = { file };
   saveDB();
 }
 
-// ================= XỬ LÝ TIN NHẮN =================
-
-async function handleEvent(event) {
-  const message = event?.message || {};
-  const chatId = message.chat?.id;
-  const uid = message.from?.id;
-  const text = String(message.text || "").trim();
-  const eventName = event?.event_name || "";
-
-  if (!chatId || !uid) return;
-
-  const role = getRole(uid);
-  const chat = getChat(chatId);
-
-  // Nhận ảnh sau lệnh .luuqr
-  const imageUrl = extractImageUrl(event);
-
-  if (imageUrl && chat.waitingQR.includes(String(uid))) {
-    if (role !== "GOLD") {
-      chat.waitingQR = chat.waitingQR.filter(x => x !== String(uid));
-      saveDB();
-      return say(chatId, "Chi Key Vang moi duoc luu QR.");
-    }
-
-    try {
-      await saveQRFromUrl(imageUrl);
-      chat.waitingQR = chat.waitingQR.filter(x => x !== String(uid));
-      saveDB();
-      return say(chatId, "Da luu QR thanh toan SUN thanh cong.");
-    } catch (e) {
-      console.error("QR SAVE ERROR:", e.message);
-      return say(chatId, "Khong luu duoc anh QR. Hay thu gui lai anh.");
-    }
+async function sendQR(chatId) {
+  if (!db.qr?.file) {
+    return say(chatId, "Chưa có QR thanh toán.");
   }
 
-  if (!text) {
-    if (eventName && !eventName.includes("verification")) {
-      console.log("EVENT KHONG PHAI TEXT:", eventName);
-    }
+  try {
+    await api("sendPhoto", {
+      chat_id: String(chatId),
+      photo: `${WEBHOOK_URL}/qr/${encodeURIComponent(db.qr.file)}`,
+      caption: "QR THANH TOÁN SUN"
+    });
+  } catch (e) {
+    console.error("QR SEND ERROR:", e.response?.data || e.message);
+    await say(chatId, "Gửi QR thất bại.");
+  }
+}
+
+// ================= COMMAND =================
+
+async function handleEvent(event) {
+  const m = event?.message || {};
+  const chatId = m.chat?.id;
+  const uid = m.from?.id;
+  const text = String(m.text || "").trim();
+
+  if (!chatId || !uid) {
+    console.log("EVENT KHONG CO CHAT ID HOAC UID:", JSON.stringify(event));
     return;
+  }
+
+  const uidText = String(uid);
+  const role = getRole(uidText);
+  const chat = getChat(chatId);
+
+  console.log("TIN NHAN:", {
+    chatId,
+    uid: uidText,
+    role,
+    text: text || "[KHONG PHAI TEXT]"
+  });
+
+  const imageUrl = getImageUrl(event);
+
+  if (imageUrl && chat.waitingQR.includes(uidText)) {
+    if (role !== "GOLD") return say(chatId, "Chỉ Key Vàng được lưu QR.");
+
+    try {
+      await saveQR(imageUrl);
+      chat.waitingQR = chat.waitingQR.filter(x => x !== uidText);
+      saveDB();
+      return say(chatId, "Đã lưu QR thành công.");
+    } catch (e) {
+      console.error("QR SAVE ERROR:", e.message);
+      return say(chatId, "Không lưu được QR. Kiểm tra ảnh gửi lên.");
+    }
   }
 
   if (!text.startsWith(".")) return;
@@ -355,230 +335,216 @@ async function handleEvent(event) {
   const args = text.split(/\s+/);
   const command = args[0].toLowerCase();
 
+  // LẤY UID - AI CŨNG DÙNG ĐƯỢC
+  if (command === ".myid" || command === ".id") {
+    return say(chatId, [
+      "THÔNG TIN ZALO",
+      `Tên: ${m.from?.display_name || "Không rõ"}`,
+      `UID: ${uidText}`,
+      `Quyền: ${role}`
+    ].join("\n"));
+  }
+
   if (command === ".ping") {
-    return say(chatId, "SUN BOT dang hoat dong!");
+    return say(chatId, "SUN BOT ĐANG HOẠT ĐỘNG!");
+  }
+
+  if (command === ".quyen") {
+    return say(chatId, `UID: ${uidText}\nQuyền: ${role}`);
   }
 
   if (command === ".menu") {
     return say(chatId, [
-      "SUN BOT - LENH",
-      ".ping - Kiem tra bot",
-      ".bang - Xem danh sach bang",
-      ".bang B01 - Xem mot bang",
-      ".taobang ID|Ten|Gio|Le phi|Map|Top1|Top2|Top3",
-      ".them B01 Ten UID",
-      ".them B01 3 UID Ten",
+      "SUN BOT - MENU",
+      ".myid - Lấy UID",
+      ".quyen - Xem quyền",
+      ".ping - Kiểm tra bot",
+      ".bang - Danh sách bảng",
+      ".bang B01 - Xem bảng",
+      ".taobang ID|Tên|Giờ|Lệ phí|Map|Top1|Top2|Top3",
+      ".them B01 Tên UID",
+      ".them B01 3 UID Tên",
       ".xoa B01 1",
       ".xoa B01 1-12",
+      ".xoa B01 2,5,8",
       ".dong B01",
       ".mo B01",
       ".nhac B01 5",
+      ".nhac B01 30",
+      ".nhac B01 xem",
       ".tatnhac B01",
-      ".qr - Nhan QR thanh toan",
-      ".luuqr - Key Vang gui lenh roi gui anh QR",
-      ".xoaqr - Xoa QR",
-      ".quyen - Xem quyen cua ban"
+      ".qr",
+      ".luuqr",
+      ".xoaqr"
     ].join("\n"));
   }
 
-  if (command === ".quyen") {
-    return say(chatId, `Quyen cua ban: ${role}`);
-  }
-
-  if (command === ".qr") {
-    return sendQR(chatId);
-  }
+  if (command === ".qr") return sendQR(chatId);
 
   if (command === ".luuqr") {
-    if (role !== "GOLD") return say(chatId, "Chi Key Vang duoc luu QR.");
-    if (!chat.waitingQR.includes(String(uid))) {
-      chat.waitingQR.push(String(uid));
+    if (role !== "GOLD") return say(chatId, "Chỉ Key Vàng được lưu QR.");
+
+    if (!chat.waitingQR.includes(uidText)) {
+      chat.waitingQR.push(uidText);
     }
+
     saveDB();
-    return say(chatId, "Hay gui anh QR ngay sau tin nhan nay.");
+    return say(chatId, "Hãy gửi ảnh QR ngay sau tin nhắn này.");
   }
 
   if (command === ".xoaqr") {
-    if (role !== "GOLD") return say(chatId, "Chi Key Vang duoc xoa QR.");
+    if (role !== "GOLD") return say(chatId, "Chỉ Key Vàng được xoá QR.");
 
     if (db.qr?.file) {
-      const filePath = path.join(QR_FILE, db.qr.file);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      const file = path.join(QR_DIR, db.qr.file);
+      if (fs.existsSync(file)) fs.unlinkSync(file);
     }
 
     db.qr = null;
     saveDB();
-    return say(chatId, "Da xoa QR thanh toan.");
+    return say(chatId, "Đã xoá QR.");
   }
 
   if (command === ".bang") {
-    const id = args[1]?.toUpperCase();
-
-    if (id) {
-      const board = findBoard(chat, id);
-      return board
-        ? say(chatId, boardText(board))
-        : say(chatId, "Khong tim thay bang " + id);
+    if (args[1]) {
+      const b = findBoard(chat, args[1]);
+      return say(chatId, b ? boardText(b) : "Không tìm thấy bảng.");
     }
 
     const ids = Object.keys(chat.boards);
 
-    if (!ids.length) return say(chatId, "Chua co bang nao.");
+    if (!ids.length) return say(chatId, "Chưa có bảng.");
 
-    return say(chatId, "DANH SACH BANG:\n" +
-      ids.map(id => {
-        const b = chat.boards[id];
-        const count = b.slots.filter(Boolean).length;
-        return `${id} - ${b.name} (${count}/12) - ${b.open ? "Mo" : "Dong"}`;
-      }).join("\n")
-    );
+    return say(chatId, ids.map(id => {
+      const b = chat.boards[id];
+      return `${id} - ${b.name} (${b.slots.filter(Boolean).length}/12)`;
+    }).join("\n"));
   }
 
   if (!canManage(role)) {
-    return say(chatId, "Ban khong co quyen quan ly bang.");
+    return say(chatId, "Bạn không có quyền quản lý bảng.");
   }
 
   if (command === ".taobang") {
-    const raw = text.slice(command.length).trim();
-    const parts = raw.split("|").map(x => x.trim());
+    const parts = text.slice(args[0].length).trim()
+      .split("|").map(x => x.trim());
+
     return say(chatId, createBoard(chat, parts));
   }
 
   if (command === ".them") {
-    const id = args[1]?.toUpperCase();
-    const board = findBoard(chat, id);
+    const b = findBoard(chat, args[1]);
 
-    if (!board) return say(chatId, "Khong tim thay bang.");
-    if (!board.open) return say(chatId, "Bang da dong.");
+    if (!b) return say(chatId, "Không tìm thấy bảng.");
+    if (!b.open) return say(chatId, "Bảng đã đóng.");
 
-    let slotNumber = null;
-    let playerUid = "";
-    let playerName = "";
+    let slot = null;
+    let playerUid;
+    let name;
 
     if (/^\d+$/.test(args[2] || "")) {
-      slotNumber = Number(args[2]);
-      playerUid = args[3] || "";
-      playerName = args.slice(4).join(" ") || playerUid;
+      slot = Number(args[2]);
+      playerUid = args[3];
+      name = args.slice(4).join(" ") || playerUid;
     } else {
-      playerName = args.slice(2, -1).join(" ");
-      playerUid = args[args.length - 1] || "";
+      playerUid = args[args.length - 1];
+      name = args.slice(2, -1).join(" ");
     }
 
-    if (!playerUid) return say(chatId, "Thieu UID.\n.them B01 Ten UID\nHoac .them B01 3 UID Ten");
+    if (!playerUid) {
+      return say(chatId, "Thiếu UID.\n.them B01 Tên UID");
+    }
 
     let index;
 
-    if (slotNumber !== null) {
-      if (slotNumber < 1 || slotNumber > 12) return say(chatId, "Slot chi tu 1 den 12.");
-      index = slotNumber - 1;
-      if (board.slots[index]) return say(chatId, "Slot nay da co nguoi.");
+    if (slot !== null) {
+      if (slot < 1 || slot > 12) return say(chatId, "Slot từ 1 đến 12.");
+      index = slot - 1;
+      if (b.slots[index]) return say(chatId, "Slot đã có người.");
     } else {
-      index = board.slots.findIndex(s => !s);
-      if (index < 0) return say(chatId, "Bang da du 12/12 slot.");
+      index = b.slots.findIndex(x => !x);
+      if (index === -1) return say(chatId, "Bảng đã đủ 12/12.");
     }
 
-    if (!playerName) playerName = playerUid;
-
-    board.slots[index] = {
+    b.slots[index] = {
       uid: String(playerUid),
-      name: String(playerName),
-      addedBy: String(uid),
-      addedAt: Date.now()
+      name: name || String(playerUid)
     };
 
-    if (board.slots.every(Boolean)) {
-      board.reminderEnabled = false;
-    }
-
     saveDB();
-    return say(chatId, `Da them ${playerName} vao slot ${index + 1}.\n\n${boardText(board)}`);
+
+    return say(chatId, `Đã thêm ${name} vào slot ${index + 1}.\n\n${boardText(b)}`);
   }
 
   if (command === ".xoa") {
-    const id = args[1]?.toUpperCase();
-    const board = findBoard(chat, id);
+    const b = findBoard(chat, args[1]);
+    if (!b) return say(chatId, "Không tìm thấy bảng.");
+    if (!args[2]) return say(chatId, "Ví dụ: .xoa B01 1-12");
 
-    if (!board) return say(chatId, "Khong tim thay bang.");
-
-    const selection = args[2];
-    if (!selection) return say(chatId, "Vi du: .xoa B01 1-12");
-
-    const result = deleteSlots(board, selection);
-
-    if (board.open && board.slots.some(Boolean) && !board.reminderEnabled) {
-      // Không tự bật lại nếu quản lý đã tắt nhắc.
-    }
-
-    return say(chatId, result);
+    return say(chatId, deleteSlots(b, args[2]));
   }
 
   if (command === ".dong" || command === ".mo") {
-    const id = args[1]?.toUpperCase();
-    const board = findBoard(chat, id);
-
-    if (!board) return say(chatId, "Khong tim thay bang.");
+    const b = findBoard(chat, args[1]);
+    if (!b) return say(chatId, "Không tìm thấy bảng.");
 
     if (command === ".dong") {
-      board.open = false;
-      board.reminderEnabled = false;
+      b.open = false;
       saveDB();
-      return say(chatId, `Da dong bang ${id}.`);
+      return say(chatId, `Đã đóng bảng ${b.id}.`);
     }
 
-    board.open = true;
-    if (board.slots.every(Boolean)) {
-      return say(chatId, "Bang da du 12/12, khong the mo nhan slot.");
+    if (b.slots.every(Boolean)) {
+      return say(chatId, "Bảng đã đủ 12/12.");
     }
 
+    b.open = true;
     saveDB();
-    return say(chatId, `Da mo lai bang ${id}. Hay dung .nhac ${id} 10 neu muon bat nhac.`);
+    return say(chatId, `Đã mở bảng ${b.id}.`);
   }
 
   if (command === ".nhac") {
-    const id = args[1]?.toUpperCase();
-    const board = findBoard(chat, id);
-
-    if (!board) return say(chatId, "Khong tim thay bang.");
+    const b = findBoard(chat, args[1]);
+    if (!b) return say(chatId, "Không tìm thấy bảng.");
 
     if (args[2] === "xem") {
       return say(chatId,
-        `Bang ${id}\nNhac: ${board.reminderEnabled ? "Bat" : "Tat"}\nChu ky: ${board.reminderMinutes} phut`
+        `Nhắc: ${b.reminderEnabled ? "Bật" : "Tắt"}\n` +
+        `Chu kỳ: ${b.reminderMinutes} phút`
       );
     }
 
-    const minutes = Number(args[2]);
+    const n = Number(args[2]);
 
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
-      return say(chatId, "So phut hop le tu 1 den 1440.\nVi du: .nhac B01 5");
+    if (!Number.isInteger(n) || n < 1 || n > 1440) {
+      return say(chatId, "Nhập số phút từ 1 đến 1440.");
     }
 
-    if (!board.open || board.slots.every(Boolean)) {
-      return say(chatId, "Bang dang dong hoac da du 12 slot.");
+    if (!b.open || b.slots.every(Boolean)) {
+      return say(chatId, "Bảng đang đóng hoặc đã đủ slot.");
     }
 
-    board.reminderMinutes = minutes;
-    board.reminderEnabled = true;
-    board.nextReminderAt = Date.now() + minutes * 60000;
+    b.reminderMinutes = n;
+    b.reminderEnabled = true;
+    b.nextReminderAt = Date.now() + n * 60000;
     saveDB();
 
-    return say(chatId, `Da bat nhac bang ${id}: moi ${minutes} phut.`);
+    return say(chatId, `Đã đặt nhắc mỗi ${n} phút.`);
   }
 
   if (command === ".tatnhac") {
-    const id = args[1]?.toUpperCase();
-    const board = findBoard(chat, id);
+    const b = findBoard(chat, args[1]);
+    if (!b) return say(chatId, "Không tìm thấy bảng.");
 
-    if (!board) return say(chatId, "Khong tim thay bang.");
-
-    board.reminderEnabled = false;
+    b.reminderEnabled = false;
     saveDB();
-    return say(chatId, `Da tat nhac bang ${id}.`);
+    return say(chatId, "Đã tắt nhắc.");
   }
 
-  return say(chatId, "Lenh khong hop le. Goi .menu de xem lenh.");
+  return say(chatId, "Lệnh không hợp lệ. Gõ .menu");
 }
 
-// ================= NHẮC BẢNG TỰ ĐỘNG =================
+// ================= REMINDER =================
 
 let reminderBusy = false;
 
@@ -590,27 +556,20 @@ setInterval(async () => {
     const now = Date.now();
 
     for (const [chatId, chat] of Object.entries(db.chats)) {
-      for (const board of Object.values(chat.boards || {})) {
-        if (!board.reminderEnabled || !board.open) continue;
+      for (const b of Object.values(chat.boards || {})) {
+        if (!b.open || !b.reminderEnabled) continue;
 
-        if (!Array.isArray(board.slots)) continue;
+        if (!Array.isArray(b.slots) || b.slots.every(Boolean)) continue;
 
-        if (board.slots.every(Boolean)) {
-          board.reminderEnabled = false;
+        if (!b.nextReminderAt) {
+          b.nextReminderAt = now + (b.reminderMinutes || 10) * 60000;
+          saveDB();
           continue;
         }
 
-        if (!board.nextReminderAt) {
-          board.nextReminderAt = now + (board.reminderMinutes || 10) * 60000;
-          continue;
-        }
-
-        if (now >= board.nextReminderAt) {
-          await say(chatId, "NHAC DANG KY CUSTOM FF\n\n" + boardText(board));
-
-          board.nextReminderAt =
-            Date.now() + (board.reminderMinutes || 10) * 60000;
-
+        if (now >= b.nextReminderAt) {
+          await say(chatId, "NHẮC ĐĂNG KÝ CUSTOM FF\n\n" + boardText(b));
+          b.nextReminderAt = Date.now() + (b.reminderMinutes || 10) * 60000;
           saveDB();
         }
       }
@@ -624,40 +583,25 @@ setInterval(async () => {
 
 // ================= WEBHOOK =================
 
-app.get("/", (req, res) => {
-  res.send("SUN BOT is running.");
-});
+app.get("/", (req, res) => res.send("SUN BOT RUNNING"));
 
-app.get("/health", (req, res) => {
-  res.json({ ok: true, bot: "SUN BOT" });
-});
+app.get("/health", (req, res) => res.json({ ok: true }));
 
-app.post("/webhook", async (req, res) => {
-  const receivedSecret = req.get("X-Bot-Api-Secret-Token");
-
-  if (receivedSecret !== SECRET) {
+app.post("/webhook", (req, res) => {
+  if (req.get("X-Bot-Api-Secret-Token") !== SECRET) {
     return res.sendStatus(401);
   }
 
-  // Trả lời Zalo ngay để tránh webhook timeout
-  res.sendStatus(200);
-
   const event = req.body?.result || req.body;
 
-  try {
-    console.log(
-      "WEBHOOK:",
-      event?.event_name || "unknown",
-      event?.message?.message_type || ""
-    );
+  res.sendStatus(200);
 
-    await handleEvent(event);
-  } catch (e) {
-    console.error("HANDLE EVENT ERROR:", e.response?.data || e.stack || e.message);
-  }
+  Promise.resolve(handleEvent(event)).catch(e => {
+    console.error("HANDLE ERROR:", e.stack || e.message);
+  });
 });
 
-// ================= ĐĂNG KÝ WEBHOOK =================
+// ================= REGISTER WEBHOOK =================
 
 async function registerWebhook() {
   try {
@@ -673,6 +617,8 @@ async function registerWebhook() {
 }
 
 app.listen(PORT, async () => {
-  console.log(`SUN BOT dang chay tai cong ${PORT}`);
+  console.log("SUN BOT RUNNING PORT", PORT);
+  console.log("GOLD UID COUNT:", GOLD.length);
+  console.log("SILVER UID COUNT:", SILVER.length);
   await registerWebhook();
 });
