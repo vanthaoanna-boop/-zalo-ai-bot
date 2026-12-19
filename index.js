@@ -11,96 +11,91 @@ app.use(express.json({ limit: "15mb" }));
 
 const TOKEN = process.env.ZALO_BOT_TOKEN || process.env.BOT_TOKEN;
 const SECRET = process.env.ZALO_SECRET || process.env.WEBHOOK_SECRET;
-const WEBHOOK_URL = (process.env.WEBHOOK_URL || "").replace(/\/+$/, "");
+const WEBHOOK_URL = process.env.WEBHOOK_URL;
 const PORT = process.env.PORT || 3000;
+const GOLD_UIDS = (process.env.GOLD_UIDS || "").split(",").map(x => x.trim()).filter(Boolean);
+const SILVER_UIDS = (process.env.SILVER_UIDS || "").split(",").map(x => x.trim()).filter(Boolean);
 
-const GOLD = (process.env.GOLD_UIDS || "")
-  .split(",").map(x => x.trim()).filter(Boolean);
+if (!TOKEN || !SECRET || !WEBHOOK_URL) {
+  console.error("THIEU ZALO_BOT_TOKEN, ZALO_SECRET HOAC WEBHOOK_URL");
+  process.exit(1);
+}
 
-const SILVER = (process.env.SILVER_UIDS || "")
-  .split(",").map(x => x.trim()).filter(Boolean);
+const API = `https://bot-api.zaloplatforms.com/bot${TOKEN}`;
 
 const DATA_DIR = process.env.DATA_DIR || "./data";
 const DB_FILE = path.join(DATA_DIR, "database.json");
 const QR_DIR = path.join(DATA_DIR, "qr");
 
-if (!TOKEN || !SECRET || !WEBHOOK_URL) {
-  console.error("THIEU TOKEN / SECRET / WEBHOOK_URL");
-  process.exit(1);
-}
-
-if (SECRET.length < 8 || SECRET.length > 256) {
-  console.error("SECRET PHAI DAI TU 8 DEN 256 KY TU");
-  process.exit(1);
-}
-
 fs.mkdirSync(QR_DIR, { recursive: true });
 
 app.use("/qr", express.static(QR_DIR));
 
-const API = `https://bot-api.zaloplatforms.com/bot${TOKEN}`;
-
-// ================= DATABASE =================
-
-let db = { chats: {}, qr: null };
+let db = {
+  chats: {},
+  qr: null
+};
 
 try {
   if (fs.existsSync(DB_FILE)) {
     db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
   }
 } catch (e) {
-  console.error("DATABASE ERROR:", e.message);
+  console.error("Loi doc database:", e.message);
 }
 
-db.chats ||= {};
+if (!db.chats) db.chats = {};
 
 function saveDB() {
-  const temp = DB_FILE + ".tmp";
-  fs.writeFileSync(temp, JSON.stringify(db, null, 2));
-  fs.renameSync(temp, DB_FILE);
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
 }
 
-function getChat(id) {
-  db.chats[id] ||= {
-    boards: {},
-    waitingQR: [],
-    waitingTemplate: [],
-    template: null,
-    autoReplyAt: {}
-  };
-
-  const c = db.chats[id];
-
-  c.boards ||= {};
-  c.waitingQR ||= [];
-  c.waitingTemplate ||= [];
-  c.autoReplyAt ||= {};
-
-  return c;
+function getChat(chatId) {
+  if (!db.chats[chatId]) {
+    db.chats[chatId] = {
+      template: null,
+      waitingTemplate: false,
+      waitingQR: false,
+      reminderEnabled: false,
+      reminderMinutes: 5,
+      lastReminder: 0
+    };
+    saveDB();
+  }
+  return db.chats[chatId];
 }
 
-// ================= API =================
+// ================= ZALO API =================
 
 async function api(method, data) {
   const r = await axios.post(`${API}/${method}`, data, {
-    timeout: 25000
+    timeout: 20000
   });
-
-  if (!r.data || r.data.ok !== true) {
-    throw new Error(r.data?.description || JSON.stringify(r.data));
-  }
-
-  return r.data.result;
+  return r.data;
 }
 
-async function say(chatId, text) {
+async function sendMessage(chatId, text) {
   try {
-    await api("sendMessage", {
-      chat_id: String(chatId),
-      text: String(text).slice(0, 2000)
+    return await api("sendMessage", {
+      chat_id: chatId,
+      text: String(text)
     });
   } catch (e) {
-    console.error("SEND ERROR:", e.response?.data || e.message);
+    console.error("SEND MESSAGE ERROR:", e.response?.data || e.message);
+  }
+}
+
+async function sendPhoto(chatId, photo, caption = "") {
+  try {
+    return await api("sendPhoto", {
+      chat_id: chatId,
+      photo,
+      caption
+    });
+  } catch (e) {
+    console.error("SEND PHOTO ERROR:", e.response?.data || e.message);
+    await sendMessage(chatId, caption + "\n" + photo);
   }
 }
 
@@ -109,838 +104,542 @@ async function say(chatId, text) {
 function getRole(uid) {
   uid = String(uid || "");
 
-  if (GOLD.includes(uid)) return "GOLD";
-  if (SILVER.includes(uid)) return "SILVER";
+  if (GOLD_UIDS.includes(uid)) return "GOLD";
+  if (SILVER_UIDS.includes(uid)) return "SILVER";
 
   return "MEMBER";
 }
 
-function canManage(role) {
-  return role === "GOLD" || role === "SILVER";
+function canManage(uid) {
+  return ["GOLD", "SILVER"].includes(getRole(uid));
 }
 
-// ================= BOARD =================
-
-function boardText(b) {
-  const count = b.slots.filter(Boolean).length;
-
-  const slots = b.slots.map((s, i) =>
-    `${i + 1}. ${s ? s.name + " | " + s.uid : "Trống"}`
-  );
-
-  return [
-    "☀️ SUN CUSTOM FF",
-    `Bảng: ${b.id} - ${b.name}`,
-    `Giờ: ${b.time}`,
-    `Lệ phí: ${b.fee}`,
-    `Map: ${b.map}`,
-    `🏆 Top 1: ${b.prizes[0]}`,
-    `🥈 Top 2: ${b.prizes[1]}`,
-    `🥉 Top 3: ${b.prizes[2]}`,
-    `Trạng thái: ${b.open ? "ĐANG MỞ" : "ĐÃ ĐÓNG"}`,
-    `Slot: ${count}/12`,
-    "━━━━━━━━━━━━━━",
-    ...slots,
-    "━━━━━━━━━━━━━━",
-    `Nhắc bảng: ${b.reminderEnabled ? b.reminderMinutes + " phút/lần" : "Tắt"}`
-  ].join("\n");
+function isGold(uid) {
+  return getRole(uid) === "GOLD";
 }
 
-function findBoard(chat, id) {
-  return chat.boards[String(id || "").toUpperCase()];
+// ================= TEMPLATE =================
+
+// Mỗi dòng: GIỜ | PHÍ | SỐ SLOT
+// Ví dụ:
+// 22h | 2k | 3
+// 22h | 3k | 3
+// 23h | 2k | 4
+
+function normalizeTime(value) {
+  return String(value || "").trim().toLowerCase().replace(/\s+/g, "");
 }
 
-function createBoard(chat, parts) {
-  const [id, name, time, fee, map, p1, p2, p3] = parts;
+function normalizeFee(value) {
+  return String(value || "").trim().toLowerCase().replace(/\s+/g, "");
+}
 
-  if (!id || !name || !time || !fee || !map || !p1 || !p2 || !p3) {
-    return "Sai cú pháp:\n.taobang B01|Tên|Giờ|Lệ phí|Map|Top1|Top2|Top3";
+function parseTemplate(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map(x => x.trim())
+    .filter(Boolean);
+
+  const rows = [];
+
+  for (const line of lines) {
+    const parts = line.split("|").map(x => x.trim());
+
+    if (parts.length !== 3) continue;
+
+    const time = normalizeTime(parts[0]);
+    const fee = normalizeFee(parts[1]);
+    const capacity = Number(parts[2]);
+
+    if (!time || !fee || !Number.isInteger(capacity)) continue;
+    if (capacity < 1 || capacity > 50) continue;
+
+    rows.push({
+      time,
+      fee,
+      capacity,
+      slots: Array(capacity).fill(null)
+    });
   }
 
-  const key = id.toUpperCase();
+  if (!rows.length) return null;
 
-  if (chat.boards[key]) return "ID bảng đã tồn tại.";
+  return {
+    rows,
+    createdAt: Date.now()
+  };
+}
 
-  chat.boards[key] = {
-    id: key,
-    name,
-    time,
-    fee,
-    map,
-    prizes: [p1, p2, p3],
-    slots: Array(12).fill(null),
-    open: true,
-    reminderEnabled: true,
-    reminderMinutes: 10,
-    nextReminderAt: Date.now() + 600000
+function renderTable(template) {
+  if (!template || !template.rows?.length) {
+    return "Chưa có mẫu bảng. Key Vàng/Bạc dùng .luumau để lưu mẫu.";
+  }
+
+  let output = "☀️ SUN CUSTOM FF\n";
+  output += "━━━━━━━━━━━━━━\n";
+
+  let number = 0;
+
+  for (const row of template.rows) {
+    const occupied = row.slots.filter(Boolean).length;
+    const remaining = row.capacity - occupied;
+
+    output += `\n⏰ ${row.time} | 💰 ${row.fee}\n`;
+    output += `Còn ${remaining}/${row.capacity} slot\n`;
+
+    row.slots.forEach((player, index) => {
+      number++;
+
+      output += `${number}. `;
+      output += player ? player.name : "Trống";
+      output += "\n";
+    });
+  }
+
+  output += "\n━━━━━━━━━━━━━━";
+  output += "\n☀️ SUN BOT";
+
+  return output;
+}
+
+function findRow(template, time, fee) {
+  const t = normalizeTime(time);
+  const f = normalizeFee(fee);
+
+  return template.rows.find(row =>
+    row.time === t && row.fee === f
+  );
+}
+
+// ================= REGISTER =================
+
+function registerPlayer(chat, uid, name, time, fee) {
+  const template = chat.template;
+
+  if (!template) {
+    return "Nhóm chưa có mẫu bảng. Quản lý hãy dùng .luumau.";
+  }
+
+  uid = String(uid);
+
+  for (const row of template.rows) {
+    if (row.slots.some(x => x && String(x.uid) === uid)) {
+      return "Bạn đã có tên trong bảng rồi nhé.";
+    }
+  }
+
+  const row = findRow(template, time, fee);
+
+  if (!row) {
+    return `Không tìm thấy mục ${time} - ${fee}.\nKiểm tra lại giờ và phí nhé.`;
+  }
+
+  const index = row.slots.findIndex(x => x === null);
+
+  if (index === -1) {
+    return `Mục ${time} - ${fee} đã FULL slot rồi.`;
+  }
+
+  row.slots[index] = {
+    uid,
+    name: String(name || "Người chơi").trim(),
+    joinedAt: Date.now()
   };
 
   saveDB();
 
-  return "☀️ ĐÃ TẠO BẢNG!\n\n" + boardText(chat.boards[key]);
+  return `☀️ ĐĂNG KÝ THÀNH CÔNG\nTên: ${name}\nGiờ: ${row.time}\nPhí: ${row.fee}\nSlot: ${index + 1}\n\n${renderTable(template)}`;
 }
 
-// ================= DELETE SLOT =================
+function deleteSlots(chat, ranges) {
+  if (!chat.template) return "Chưa có mẫu bảng.";
 
-function parseSlots(input) {
-  const result = new Set();
+  const indexes = [];
 
-  for (const p of input.split(",")) {
-    if (/^\d+-\d+$/.test(p)) {
+  for (const part of ranges.split(",")) {
+    const p = part.trim();
+
+    if (p.includes("-")) {
       const [a, b] = p.split("-").map(Number);
 
-      if (a < 1 || b > 12 || a > b) return null;
+      if (!Number.isInteger(a) || !Number.isInteger(b)) continue;
 
-      for (let i = a; i <= b; i++) result.add(i);
-    } else if (/^\d+$/.test(p)) {
-      const n = Number(p);
-
-      if (n < 1 || n > 12) return null;
-
-      result.add(n);
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+        indexes.push(i);
+      }
     } else {
-      return null;
+      const n = Number(p);
+      if (Number.isInteger(n)) indexes.push(n);
     }
   }
 
-  return [...result].sort((a, b) => a - b);
-}
+  let count = 0;
+  let number = 0;
 
-function deleteSlots(board, input) {
-  const selected = parseSlots(input);
+  for (const row of chat.template.rows) {
+    for (let i = 0; i < row.slots.length; i++) {
+      number++;
 
-  if (!selected) {
-    return "Slot không hợp lệ.\nVí dụ: .xoa B01 1-12";
-  }
-
-  const removed = [];
-
-  for (const n of selected) {
-    const old = board.slots[n - 1];
-
-    if (old) {
-      removed.push(`${n}. ${old.name}`);
-      board.slots[n - 1] = null;
+      if (indexes.includes(number) && row.slots[i]) {
+        row.slots[i] = null;
+        count++;
+      }
     }
   }
 
   saveDB();
 
-  return removed.length
-    ? `Đã xoá:\n${removed.join("\n")}\n\n${boardText(board)}`
-    : "Các slot đã chọn đang trống.";
+  return `Đã xóa ${count} người chơi.\n\n${renderTable(chat.template)}`;
 }
 
 // ================= QR =================
 
-// Không tải ảnh QR từ máy chủ Zalo về Render.
-// Chỉ lưu URL ảnh nhận được từ webhook.
-
-function getImageUrl(event) {
-  const m = event?.message || {};
+function getImageUrl(message) {
+  if (!message) return null;
 
   const candidates = [
-    m.photo_url,
-    m.photo,
-    m.image_url,
-    m.image,
-    m.attachments?.[0]?.url,
-    m.attachments?.[0]?.payload?.url
+    message.photo_url,
+    message.image_url,
+    message.photo,
+    message.image,
+    message.url,
+    message.attachments?.[0]?.url,
+    message.attachments?.[0]?.payload?.url
   ];
 
-  for (const x of candidates) {
-    if (typeof x === "string" && /^https:\/\//i.test(x)) {
-      return x;
-    }
-
-    if (x && typeof x === "object") {
-      const url = x.url || x.file_url || x.photo_url;
-
-      if (typeof url === "string" && /^https:\/\//i.test(url)) {
-        return url;
-      }
+  for (const value of candidates) {
+    if (typeof value === "string" && /^https?:\/\//i.test(value)) {
+      return value;
     }
   }
 
   return null;
 }
 
-async function saveQR(url) {
-  if (!url || !/^https:\/\//i.test(url)) {
-    throw new Error("Khong co photo_url HTTPS hop le.");
-  }
-
-  db.qr = {
-    url,
-    savedAt: Date.now()
-  };
-
-  saveDB();
-
-  console.log("QR URL SAVED SUCCESSFULLY");
-}
-
 async function sendQR(chatId) {
-  if (!db.qr?.url && !db.qr?.file) {
-    return say(chatId, "Chưa có QR thanh toán.");
+  if (!db.qr) {
+    return sendMessage(chatId, "Chưa có QR thanh toán. Liên hệ quản lý nhé.");
   }
 
-  try {
-    let photo;
-
-    if (db.qr.url) {
-      photo = db.qr.url;
-    } else {
-      photo = `${WEBHOOK_URL}/qr/${encodeURIComponent(db.qr.file)}`;
-    }
-
-    await api("sendPhoto", {
-      chat_id: String(chatId),
-      photo,
-      caption: "☀️ Custom HV chuyển khoản + bill để có slot nhá "
-    });
-  } catch (e) {
-    console.error("QR SEND ERROR:", e.response?.data || e.message);
-    await say(chatId, "Gửi QR thất bại. Có thể link ảnh đã hết hạn.");
-  }
-}
-
-// ================= TEMPLATE MESSAGE =================
-
-function setTemplate(chat, text) {
-  chat.template = {
-    text,
-    enabled: false,
-    minutes: 5,
-    nextAt: null
-  };
-
-  saveDB();
-}
-
-function parseMinutes(input) {
-  const match = String(input || "").match(/^(\d+)\s*(p|ph|phút|m|min)?$/i);
-
-  if (!match) return null;
-
-  const n = Number(match[1]);
-
-  if (!Number.isInteger(n) || n < 1 || n > 1440) {
-    return null;
-  }
-
-  return n;
-}
-
-// ================= AUTO REPLY MEMBER =================
-
-function getBoardSummary(chat) {
-  const boards = Object.values(chat.boards || {})
-    .filter(b => b.open);
-
-  if (!boards.length) {
-    return "Hiện chưa có bảng Custom FF đang mở.";
-  }
-
-  return boards.map(b => {
-    const used = b.slots.filter(Boolean).length;
-    const empty = 12 - used;
-
-    return [
-      `Bảng ${b.id}: ${b.name}`,
-      `Còn ${empty}/12 slot trống.`,
-      `Giờ: ${b.time}`,
-      `Lệ phí: ${b.fee}`
-    ].join("\n");
-  }).join("\n\n");
-}
-
-async function autoReply(chatId, chat, uid, text) {
-  const lower = text.toLowerCase();
-
-  if (/\b(qr|mã qr|mã thanh toán|chuyển khoản|stk)\b/i.test(lower)) {
-    return sendQR(chatId);
-  }
-
-  const boards = Object.values(chat.boards || {})
-    .filter(b => b.open);
-
-  const hasBoard = boards.length > 0;
-
-  if (
-    /(còn slot|còn chỗ|còn team|bao nhiêu slot|hết slot|đăng ký|dang ky)/i.test(lower)
-  ) {
-    if (!hasBoard) {
-      return say(chatId, "Hiện chưa có bảng Custom FF đang mở. Bạn chờ thông báo trận tiếp theo nhé!");
-    }
-
-    return say(chatId,
-      "☀️ SUN BOT\n\n" +
-      getBoardSummary(chat) +
-      "\n\nBạn có muốn đăng ký tham gia không?"
-    );
-  }
-
-  if (
-    /(có|co|muốn|muon|đăng ký|dang ky|tham gia)/i.test(lower) &&
-    hasBoard
-  ) {
-    return say(chatId,
-      "🔥 Tuyệt vời!\n" +
-      "Bạn gửi UID và tên trong game để quản lý hỗ trợ đăng ký nhé.\n\n" +
-      getBoardSummary(chat)
-    );
-  }
-
-  if (/(hello|hi|xin chào|xin chao|chào|alo|ê bot|bot ơi|sun)/i.test(lower)) {
-    return say(chatId,
-      "☀️ SUN BOT xin chào!\n\n" +
-      (hasBoard
-        ? getBoardSummary(chat) + "\n\nBạn có muốn đăng ký không?"
-        : "Hiện chưa có bảng đang mở. Bạn chờ thông báo nhé!")
-    );
-  }
-
-  // Tránh bot spam một người liên tục.
-  const last = Number(chat.autoReplyAt[uid] || 0);
-
-  if (Date.now() - last < 30000) return;
-
-  chat.autoReplyAt[uid] = Date.now();
-  saveDB();
-
-  if (hasBoard) {
-    return say(chatId,
-      "🗿 SUN BOT đây!\n\n" +
-      getBoardSummary(chat) +
-      "\n\nBạn có muốn đăng ký Custom FF không?"
-    );
-  }
-
-  return say(chatId,
-    "☀️ SUN BOT đây! Bạn cần xem QR hay tham gia Custom FF không?"
+  await sendPhoto(
+    chatId,
+    db.qr,
+    "☀️ SUN CUSTOM FF\nChuyển khoản + gửi bill để có slot nhé!"
   );
 }
 
-// ================= COMMAND =================
+// ================= MENU =================
 
-async function handleEvent(event) {
-  const m = event?.message || {};
+function menu(uid) {
+  const role = getRole(uid);
 
-  const chatId = m.chat?.id;
-  const uid = m.from?.id;
-  const text = String(m.text || "").trim();
+  let text = `☀️ SUN BOT - CUSTOM FF
+━━━━━━━━━━━━━━
+👤 Quyền: ${role}
 
-  if (!chatId || !uid) {
-    console.log("EVENT KHONG CO CHAT ID HOAC UID:", JSON.stringify(event));
-    return;
+📌 ĐĂNG KÝ
+.Ten 22h 2k
+Ví dụ: .Hoangvu 22h 2k
+
+📋 BẢNG
+.bang
+.slot
+
+🆔 TÀI KHOẢN
+.myid
+.id
+.quyen
+.ping
+
+💳 THANH TOÁN
+.qr`;
+
+  if (canManage(uid)) {
+    text += `
+
+🛠 QUẢN LÝ MẪU BẢNG
+.luumau
+.xoamau
+.xoa 1-3
+
+⏰ NHẮC SLOT
+.nhac 5
+.batnhac
+.tatnhac`;
   }
 
-  if (m.from?.is_bot) return;
+  if (isGold(uid)) {
+    text += `
 
-  const uidText = String(uid);
-  const role = getRole(uidText);
+👑 KEY VÀNG
+.luuqr
+.xoaqr`;
+  }
+
+  return text;
+}
+
+// ================= AUTO REPLY =================
+
+async function autoReply(chatId, uid, text, message) {
   const chat = getChat(chatId);
+  const lower = text.toLowerCase().trim();
 
-  console.log("TIN NHAN:", {
-    event: event?.event_name,
-    chatId,
-    uid: uidText,
-    role,
-    messageType: m.message_type,
-    hasPhotoUrl: !!m.photo_url,
-    hasText: !!text
-  });
+  // Lưu mẫu bảng
+  if (chat.waitingTemplate && canManage(uid)) {
+    const template = parseTemplate(text);
 
-  const imageUrl = getImageUrl(event);
-
-  // Nhận QR
-  if (imageUrl && chat.waitingQR.includes(uidText)) {
-    if (role !== "GOLD") {
-      return say(chatId, "Chỉ Key Vàng được lưu QR.");
+    if (!template) {
+      return sendMessage(
+        chatId,
+        "Mẫu chưa đúng định dạng.\nHãy gửi mỗi dòng theo dạng:\n22h | 2k | 3\n22h | 3k | 3"
+      );
     }
 
-    try {
-      await saveQR(imageUrl);
-
-      chat.waitingQR = chat.waitingQR.filter(x => x !== uidText);
-      saveDB();
-
-      return say(chatId, "☀️ Đã lưu URL QR thành công!");
-    } catch (e) {
-      console.error("QR SAVE ERROR:", e.message);
-      return say(chatId, "Không lưu được QR. Kiểm tra ảnh gửi lên.");
-    }
-  }
-
-  // Nhận mẫu tin nhắn
-  if (
-    text &&
-    !text.startsWith(".") &&
-    chat.waitingTemplate.includes(uidText)
-  ) {
-    if (!canManage(role)) {
-      return say(chatId, "Bạn không có quyền lưu mẫu.");
-    }
-
-    setTemplate(chat, text);
-
-    chat.waitingTemplate =
-      chat.waitingTemplate.filter(x => x !== uidText);
+    chat.template = template;
+    chat.waitingTemplate = false;
+    chat.reminderEnabled = false;
 
     saveDB();
 
-    return say(chatId,
-      "☀️ ĐÃ LƯU MẪU TIN NHẮN!\n\n" +
-      text +
-      "\n\nDùng .chaybang 5p để chạy tự động."
+    return sendMessage(
+      chatId,
+      "☀️ ĐÃ LƯU MẪU BẢNG!\n\n" + renderTable(template)
     );
   }
 
-  // Thành viên không cần lệnh
-  if (!text.startsWith(".")) {
-    return autoReply(chatId, chat, uidText, text);
-  }
+  // Chờ lưu QR
+  if (chat.waitingQR && isGold(uid)) {
+    const imageUrl = getImageUrl(message);
 
-  const args = text.split(/\s+/);
-  const command = args[0].toLowerCase();
-
-  // UID
-  if (command === ".myid" || command === ".id") {
-    return say(chatId, [
-      "THÔNG TIN ZALO",
-      `Tên: ${m.from?.display_name || "Không rõ"}`,
-      `UID: ${uidText}`,
-      `Quyền: ${role}`
-    ].join("\n"));
-  }
-
-  if (command === ".ping") {
-    return say(chatId, "☀️ SUN BOT ĐANG HOẠT ĐỘNG!");
-  }
-
-  if (command === ".quyen") {
-    return say(chatId, `UID: ${uidText}\nQuyền: ${role}`);
-  }
-
-  // Menu
-  if (command === ".menu") {
-    return say(chatId, [
-      "☀️ SUN BOT - MENU",
-      "",
-      "THÀNH VIÊN:",
-      "Nhắn qr để nhận QR",
-      "Nhắn bất kỳ để trò chuyện",
-      "",
-      "QUẢN LÝ KEY VÀNG / BẠC:",
-      ".bang - Danh sách bảng",
-      ".bang B01 - Xem bảng",
-      ".taobang ID|Tên|Giờ|Lệ phí|Map|Top1|Top2|Top3",
-      ".them B01 Tên UID",
-      ".them B01 3 UID Tên",
-      ".xoa B01 1-12",
-      ".dong B01",
-      ".mo B01",
-      ".nhac B01 5",
-      ".nhac B01 xem",
-      ".tatnhac B01",
-      "",
-      "MẪU TIN NHẮN:",
-      ".luumau",
-      ".mau",
-      ".chaybang 5p",
-      ".chaybang xem",
-      ".tatchaybang",
-      ".xoamau",
-      "",
-      "KEY VÀNG:",
-      ".luuqr",
-      ".xoaqr",
-      ".qr"
-    ].join("\n"));
-  }
-
-  // QR - tất cả đều xem được
-  if (command === ".qr") return sendQR(chatId);
-
-  // Bảng - tất cả đều xem được
-  if (command === ".bang") {
-    if (args[1]) {
-      const b = findBoard(chat, args[1]);
-      return say(chatId, b ? boardText(b) : "Không tìm thấy bảng.");
+    if (!imageUrl) {
+      return sendMessage(
+        chatId,
+        "Không đọc được đường dẫn ảnh QR từ tin nhắn này. Hãy kiểm tra định dạng ảnh webhook Zalo."
+      );
     }
 
-    const ids = Object.keys(chat.boards);
-
-    if (!ids.length) return say(chatId, "Chưa có bảng.");
-
-    return say(chatId, ids.map(id => {
-      const b = chat.boards[id];
-      const used = b.slots.filter(Boolean).length;
-
-      return `${id} - ${b.name} (${12 - used}/12 slot trống)`;
-    }).join("\n"));
-  }
-
-  // Các lệnh còn lại cần quyền quản lý
-  if (!canManage(role)) {
-    return say(chatId, "🗿 Bạn cứ nhắn tin để SUN BOT hỗ trợ nhé.");
-  }
-
-  // Chờ lưu QR - chỉ vàng
-  if (command === ".luuqr") {
-    if (role !== "GOLD") {
-      return say(chatId, "Chỉ Key Vàng được lưu QR.");
-    }
-
-    if (!chat.waitingQR.includes(uidText)) {
-      chat.waitingQR.push(uidText);
-    }
-
+    db.qr = imageUrl;
+    chat.waitingQR = false;
     saveDB();
 
-    return say(chatId, "Hãy gửi ảnh QR ngay sau tin nhắn này.");
+    return sendMessage(chatId, "Đã lưu đường dẫn QR.");
   }
 
-  if (command === ".xoaqr") {
-    if (role !== "GOLD") {
-      return say(chatId, "Chỉ Key Vàng được xoá QR.");
-    }
+  if (lower === ".ping") {
+    return sendMessage(chatId, "☀️ SUN BOT đang hoạt động!");
+  }
 
-    if (db.qr?.file) {
-      const file = path.join(QR_DIR, db.qr.file);
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    }
+  if (lower === ".myid" || lower === ".id") {
+    return sendMessage(chatId, `UID ZALO CỦA BẠN:\n${uid}`);
+  }
+
+  if (lower === ".quyen") {
+    return sendMessage(chatId, `Quyền hiện tại: ${getRole(uid)}`);
+  }
+
+  if (lower === ".menu" || lower === "/menu") {
+    return sendMessage(chatId, menu(uid));
+  }
+
+  if (lower === ".qr" || lower.includes("xin qr") ||
+      lower.includes("lấy qr") || lower.includes("thanh toan") ||
+      lower.includes("thanh toán")) {
+    return sendQR(chatId);
+  }
+
+  if (lower === ".luuqr") {
+    if (!isGold(uid)) return sendMessage(chatId, "Chỉ Key Vàng được lưu QR.");
+
+    chat.waitingQR = true;
+    saveDB();
+
+    return sendMessage(chatId, "Gửi ảnh QR ngay sau tin nhắn này nhé.");
+  }
+
+  if (lower === ".xoaqr") {
+    if (!isGold(uid)) return sendMessage(chatId, "Chỉ Key Vàng được xóa QR.");
 
     db.qr = null;
     saveDB();
 
-    return say(chatId, "Đã xoá QR.");
+    return sendMessage(chatId, "Đã xóa QR.");
   }
 
-  // LƯU MẪU TIN NHẮN
-  if (command === ".luumau") {
-    chat.waitingTemplate.push(uidText);
+  if (lower === ".luumau") {
+    if (!canManage(uid)) return sendMessage(chatId, "Bạn không có quyền lưu mẫu.");
+
+    chat.waitingTemplate = true;
     saveDB();
 
-    return say(chatId,
-      "Hãy gửi nội dung tin nhắn mẫu ngay sau tin nhắn này."
+    return sendMessage(
+      chatId,
+      "Gửi mẫu bảng dạng văn bản, mỗi dòng theo cấu trúc:\n\n22h | 2k | 3\n22h | 3k | 3\n23h | 2k | 4\n\nCột lần lượt là Giờ | Phí | Số slot."
     );
   }
 
-  if (command === ".mau") {
-    if (!chat.template?.text) {
-      return say(chatId, "Chưa có mẫu tin nhắn.");
-    }
+  if (lower === ".xoamau") {
+    if (!canManage(uid)) return sendMessage(chatId, "Bạn không có quyền.");
 
-    return say(chatId, "☀️ MẪU ĐANG LƯU:\n\n" + chat.template.text);
-  }
-
-  if (command === ".xoamau") {
     chat.template = null;
-    chat.waitingTemplate = [];
+    chat.waitingTemplate = false;
+    chat.reminderEnabled = false;
     saveDB();
 
-    return say(chatId, "Đã xoá mẫu tin nhắn.");
+    return sendMessage(chatId, "Đã xóa mẫu bảng của nhóm.");
   }
 
-  if (command === ".chaybang") {
-    if (!chat.template?.text) {
-      return say(chatId, "Chưa có mẫu. Dùng .luumau trước.");
+  if (lower === ".bang" || lower === ".slot") {
+    return sendMessage(chatId, renderTable(chat.template));
+  }
+
+  if (lower.startsWith(".xoa ")) {
+    if (!canManage(uid)) return sendMessage(chatId, "Bạn không có quyền xóa slot.");
+
+    const ranges = text.substring(5).trim();
+
+    if (!ranges) return sendMessage(chatId, "Ví dụ: .xoa 1-3");
+
+    return sendMessage(chatId, deleteSlots(chat, ranges));
+  }
+
+  if (lower.startsWith(".nhac ")) {
+    if (!canManage(uid)) return sendMessage(chatId, "Bạn không có quyền.");
+
+    const minutes = Number(text.substring(6).trim());
+
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      return sendMessage(chatId, "Nhập số phút từ 1 đến 1440. Ví dụ .nhac 5");
     }
 
-    if (args[1] === "xem") {
-      const t = chat.template;
-
-      return say(chatId,
-        `Chạy bảng: ${t.enabled ? "ĐANG BẬT" : "ĐANG TẮT"}\n` +
-        `Chu kỳ: ${t.minutes} phút`
-      );
-    }
-
-    const minutes = parseMinutes(args[1]);
-
-    if (!minutes) {
-      return say(chatId, "Ví dụ: .chaybang 5p");
-    }
-
-    chat.template.minutes = minutes;
-    chat.template.enabled = true;
-    chat.template.nextAt = Date.now() + minutes * 60000;
-
+    chat.reminderMinutes = minutes;
     saveDB();
 
-    return say(chatId, `☀️ Đã bật chạy mẫu mỗi ${minutes} phút.`);
+    return sendMessage(chatId, `Đã đặt thời gian nhắc ${minutes} phút.`);
   }
 
-  if (command === ".tatchaybang") {
-    if (!chat.template) {
-      return say(chatId, "Chưa có mẫu tin nhắn.");
-    }
+  if (lower === ".batnhac") {
+    if (!canManage(uid)) return sendMessage(chatId, "Bạn không có quyền.");
 
-    chat.template.enabled = false;
-    chat.template.nextAt = null;
+    if (!chat.template) return sendMessage(chatId, "Nhóm chưa có mẫu bảng.");
+
+    chat.reminderEnabled = true;
+    chat.lastReminder = 0;
     saveDB();
 
-    return say(chatId, "Đã tắt chạy bảng tự động.");
+    return sendMessage(chatId, `Đã bật nhắc slot mỗi ${chat.reminderMinutes} phút.`);
   }
 
-  // TẠO BẢNG
-  if (command === ".taobang") {
-    const parts = text.slice(args[0].length).trim()
-      .split("|").map(x => x.trim());
+  if (lower === ".tatnhac") {
+    if (!canManage(uid)) return sendMessage(chatId, "Bạn không có quyền.");
 
-    return say(chatId, createBoard(chat, parts));
-  }
-
-  // THÊM SLOT
-  if (command === ".them") {
-    const b = findBoard(chat, args[1]);
-
-    if (!b) return say(chatId, "Không tìm thấy bảng.");
-    if (!b.open) return say(chatId, "Bảng đã đóng.");
-
-    let slot = null;
-    let playerUid;
-    let name;
-
-    if (/^\d+$/.test(args[2] || "")) {
-      slot = Number(args[2]);
-      playerUid = args[3];
-      name = args.slice(4).join(" ") || playerUid;
-    } else {
-      playerUid = args[args.length - 1];
-      name = args.slice(2, -1).join(" ");
-    }
-
-    if (!playerUid) {
-      return say(chatId, "Thiếu UID.\n.them B01 Tên UID");
-    }
-
-    let index;
-
-    if (slot !== null) {
-      if (slot < 1 || slot > 12) return say(chatId, "Slot từ 1 đến 12.");
-      index = slot - 1;
-
-      if (b.slots[index]) return say(chatId, "Slot đã có người.");
-    } else {
-      index = b.slots.findIndex(x => !x);
-
-      if (index === -1) return say(chatId, "Bảng đã đủ 12/12.");
-    }
-
-    b.slots[index] = {
-      uid: String(playerUid),
-      name: name || String(playerUid)
-    };
-
+    chat.reminderEnabled = false;
     saveDB();
 
-    return say(chatId,
-      `Đã thêm ${name} vào slot ${index + 1}.\n\n${boardText(b)}`
-    );
+    return sendMessage(chatId, "Đã tắt nhắc slot.");
   }
 
-  // XOÁ SLOT
-  if (command === ".xoa") {
-    const b = findBoard(chat, args[1]);
+  // Đăng ký: .Hoangvu 22h 2k hoặc @Hoangvu 22h 2k
+  const match = text.trim().match(/^[.@]([^\s]+)\s+([^\s]+)\s+([^\s]+)$/);
 
-    if (!b) return say(chatId, "Không tìm thấy bảng.");
-    if (!args[2]) return say(chatId, "Ví dụ: .xoa B01 1-12");
+  if (match) {
+    const name = match[1].replace(/^@/, "");
+    const time = match[2];
+    const fee = match[3];
 
-    return say(chatId, deleteSlots(b, args[2]));
+    const result = registerPlayer(chat, uid, name, time, fee);
+    return sendMessage(chatId, result);
   }
 
-  // ĐÓNG / MỞ
-  if (command === ".dong" || command === ".mo") {
-    const b = findBoard(chat, args[1]);
-
-    if (!b) return say(chatId, "Không tìm thấy bảng.");
-
-    if (command === ".dong") {
-      b.open = false;
-      saveDB();
-
-      return say(chatId, `Đã đóng bảng ${b.id}.`);
-    }
-
-    if (b.slots.every(Boolean)) {
-      return say(chatId, "Bảng đã đủ 12/12.");
-    }
-
-    b.open = true;
-    saveDB();
-
-    return say(chatId, `Đã mở bảng ${b.id}.`);
+  // Trả lời bảng khi người dùng hỏi slot
+  if (
+    lower.includes("còn slot") ||
+    lower.includes("còn chỗ") ||
+    lower.includes("bảng") ||
+    lower.includes("đăng ký")
+  ) {
+    return sendMessage(chatId, renderTable(chat.template));
   }
 
-  // NHẮC BẢNG
-  if (command === ".nhac") {
-    const b = findBoard(chat, args[1]);
-
-    if (!b) return say(chatId, "Không tìm thấy bảng.");
-
-    if (args[2] === "xem") {
-      return say(chatId,
-        `Nhắc: ${b.reminderEnabled ? "Bật" : "Tắt"}\n` +
-        `Chu kỳ: ${b.reminderMinutes} phút`
-      );
-    }
-
-    const n = Number(args[2]);
-
-    if (!Number.isInteger(n) || n < 1 || n > 1440) {
-      return say(chatId, "Nhập số phút từ 1 đến 1440.");
-    }
-
-    if (!b.open || b.slots.every(Boolean)) {
-      return say(chatId, "Bảng đang đóng hoặc đã đủ slot.");
-    }
-
-    b.reminderMinutes = n;
-    b.reminderEnabled = true;
-    b.nextReminderAt = Date.now() + n * 60000;
-
-    saveDB();
-
-    return say(chatId, `Đã đặt nhắc mỗi ${n} phút.`);
-  }
-
-  if (command === ".tatnhac") {
-    const b = findBoard(chat, args[1]);
-
-    if (!b) return say(chatId, "Không tìm thấy bảng.");
-
-    b.reminderEnabled = false;
-    saveDB();
-
-    return say(chatId, "Đã tắt nhắc.");
-  }
-
-  return say(chatId, "Lệnh không hợp lệ. Gõ .menu");
+  // Không tự động trả lời mọi tin nhắn để tránh spam nhóm.
 }
 
-// ================= SCHEDULER =================
-
-let schedulerBusy = false;
+// ================= REMINDER =================
 
 setInterval(async () => {
-  if (schedulerBusy) return;
+  const now = Date.now();
 
-  schedulerBusy = true;
+  for (const [chatId, chat] of Object.entries(db.chats)) {
+    if (!chat.reminderEnabled || !chat.template) continue;
 
-  try {
-    const now = Date.now();
+    const interval = chat.reminderMinutes * 60 * 1000;
 
-    for (const [chatId, chat] of Object.entries(db.chats)) {
+    if (now - (chat.lastReminder || 0) < interval) continue;
 
-      // Nhắc bảng đăng ký
-      for (const b of Object.values(chat.boards || {})) {
-        if (!b.open || !b.reminderEnabled) continue;
-        if (!Array.isArray(b.slots) || b.slots.every(Boolean)) continue;
+    const available = chat.template.rows.filter(row =>
+      row.slots.some(slot => slot === null)
+    );
 
-        if (!b.nextReminderAt) {
-          b.nextReminderAt = now + (b.reminderMinutes || 10) * 60000;
-          saveDB();
-          continue;
-        }
+    // Không còn slot trống thì không nhắc
+    if (!available.length) continue;
 
-        if (now >= b.nextReminderAt) {
-          await say(chatId,
-            "☀️ NHẮC ĐĂNG KÝ CUSTOM FF\n\n" +
-            boardText(b) +
-            "\n\nBạn có muốn đăng ký không?"
-          );
+    let message = "☀️ SUN BOT - SLOT CÒN TRỐNG\n━━━━━━━━━━━━━━\n";
 
-          b.nextReminderAt =
-            Date.now() + (b.reminderMinutes || 10) * 60000;
+    for (const row of available) {
+      const count = row.slots.filter(x => x === null).length;
 
-          saveDB();
-        }
-      }
-
-      // Chạy mẫu tin nhắn
-      const t = chat.template;
-
-      if (t?.enabled && t.text) {
-        if (!t.nextAt) {
-          t.nextAt = now + (t.minutes || 5) * 60000;
-          saveDB();
-          continue;
-        }
-
-        if (now >= t.nextAt) {
-          await say(chatId, t.text);
-
-          t.nextAt = Date.now() + (t.minutes || 5) * 60000;
-          saveDB();
-        }
-      }
+      message += `⏰ ${row.time} | ${row.fee}: còn ${count}/${row.capacity} slot\n`;
     }
-  } catch (e) {
-    console.error("SCHEDULER ERROR:", e.message);
-  } finally {
-    schedulerBusy = false;
+
+    message += "\nAi đăng ký thì nhập: .Ten 22h 2k";
+
+    await sendMessage(chatId, message);
+
+    chat.lastReminder = now;
+    saveDB();
   }
 }, 15000);
 
 // ================= WEBHOOK =================
 
-app.get("/", (req, res) => {
-  res.send("SUN BOT RUNNING");
-});
+async function handleEvent(event) {
+  const m = event.message || event;
 
-app.get("/health", (req, res) => {
-  res.json({ ok: true });
-});
+  const chatId = m.chat?.id || m.chat_id;
+  const uid = m.from?.id || m.sender?.id || m.user_id;
+  const text = m.text || m.caption || "";
+
+  if (!chatId || !uid) {
+    console.log("Khong tim thay chatId/uid:", JSON.stringify(event).slice(0, 1500));
+    return;
+  }
+
+  await autoReply(String(chatId), String(uid), String(text), m);
+}
 
 app.post("/webhook", (req, res) => {
-  if (req.get("X-Bot-Api-Secret-Token") !== SECRET) {
-    return res.sendStatus(401);
+  const receivedSecret =
+    req.headers["x-bot-api-secret-token"] ||
+    req.headers["x-zalo-secret-token"];
+
+  if (receivedSecret !== SECRET) {
+    return res.status(401).send("Unauthorized");
   }
+
+  res.status(200).send("OK");
 
   const event = req.body?.result || req.body;
 
-  // Debug ảnh: không in toàn bộ URL có thể chứa token.
-  if (event?.event_name?.includes("image") || event?.message?.photo_url) {
-    console.log("===== SUN BOT IMAGE DEBUG =====");
-    console.log("EVENT:", event?.event_name);
-    console.log("MESSAGE TYPE:", event?.message?.message_type);
-    console.log("MESSAGE KEYS:", Object.keys(event?.message || {}));
-    console.log("PHOTO URL EXISTS:", !!event?.message?.photo_url);
-    console.log("================================");
-  }
-
-  res.sendStatus(200);
-
-  Promise.resolve(handleEvent(event)).catch(e => {
-    console.error("HANDLE ERROR:", e.stack || e.message);
+  handleEvent(event).catch(err => {
+    console.error("HANDLE EVENT ERROR:", err.response?.data || err.message);
   });
 });
 
-// ================= REGISTER WEBHOOK =================
+app.get("/", (req, res) => {
+  res.send("SUN BOT CUSTOM FF RUNNING ☀️");
+});
 
-async function registerWebhook() {
-  try {
-    const result = await api("setWebhook", {
-      url: `${WEBHOOK_URL}/webhook`,
-      secret_token: SECRET
-    });
-
-    console.log("WEBHOOK RESULT:", JSON.stringify(result));
-  } catch (e) {
-    console.error("SET WEBHOOK ERROR:", e.response?.data || e.message);
-  }
-}
-
-// ================= START =================
-
-app.listen(PORT, async () => {
-  console.log("SUN BOT RUNNING PORT", PORT);
-  console.log("GOLD UID COUNT:", GOLD.length);
-  console.log("SILVER UID COUNT:", SILVER.length);
-  console.log("DATA DIR:", DATA_DIR);
-
-  await registerWebhook();
+app.listen(PORT, () => {
+  console.log("SUN BOT RUNNING PORT:", PORT);
+  console.log("WEBHOOK:", `${WEBHOOK_URL.replace(/\/$/, "")}/webhook`);
 });
