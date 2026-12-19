@@ -724,14 +724,15 @@ async function handleEvent(event) {
   }
 
   // Có người yêu cầu QR
-  if (/\b(qr|mã qr|ma qr|xin qr|gửi qr|gui qr)\b/i.test(text)) {
-    if (chat.qr) {
-      await sendPhoto(chatId, chat.qr);
-    } else {
-      await say(chatId, "Box chưa có QR.");
-    }
-    return;
+if (/\b(qr|mã qr|ma qr|xin qr|gửi qr|gui qr)\b/i.test(text)) {
+  if (chat.qr) {
+    await sendPhoto(chatId, chat.qr);
+    await say(chatId, "Custom HV chuyển khoản + bill để có slot nhá ❤️");
+  } else {
+    await say(chatId, "Box chưa có QR.");
   }
+  return;
+}
 
   // Lệnh quản lý
   const handled = await handleCommand(event, chat, text, role);
