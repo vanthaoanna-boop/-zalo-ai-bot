@@ -310,7 +310,7 @@ function renderTable(chat) {
     return "Chưa có bảng nào. Quản lý dùng .luumau để tạo bảng.";
   }
 
-  const lines = ["CusTom HV", ""];
+  const lines = ["CUSTOM HV", ""];
   const prizeSeen = new Set();
 
   for (const table of chat.tables) {
