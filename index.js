@@ -6,7 +6,6 @@ const path = require("path");
 const dns = require("dns");
 const { Resvg } = require("@resvg/resvg-js");
 
-// Ưu tiên IPv4
 dns.setDefaultResultOrder("ipv4first");
 
 const app = express();
@@ -22,19 +21,96 @@ const PORT = process.env.PORT || 3000;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
-const GOLD_UIDS = (process.env.GOLD_UIDS || "")
-  .split(",").map(x => x.trim()).filter(Boolean);
-
-const SILVER_UIDS = (process.env.SILVER_UIDS || "")
-  .split(",").map(x => x.trim()).filter(Boolean);
+const GOLD_UIDS = (process.env.GOLD_UIDS || "").split(",").map(x => x.trim()).filter(Boolean);
+const SILVER_UIDS = (process.env.SILVER_UIDS || "").split(",").map(x => x.trim()).filter(Boolean);
 
 const API = `https://bot-api.zaloplatforms.com/bot${TOKEN}`;
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DB_FILE = path.join(DATA_DIR, "database.json");
 const OUTPUT_DIR = path.join(DATA_DIR, "generated");
+const MAP_DIR = path.join(DATA_DIR, "maps");
 
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+fs.mkdirSync(MAP_DIR, { recursive: true });
 app.use("/generated", express.static(OUTPUT_DIR));
+
+// ================= MAP IMAGES =================
+// Ảnh được tải về thư mục maps và lưu lại để dùng lần sau.
+// Nếu một nguồn ảnh không hoạt động, bảng vẫn được tạo,
+// nhưng khung map sẽ hiển thị tên map thay vì ảnh.
+
+const MAP_ASSETS = [
+  {
+    name: "ĐẢO QUÂN SỰ",
+    file: "bermuda.jpg",
+    url: "https://liquipedia.net/commons/images/3/39/Free_Fire_Map_Bermuda_Original.jpg"
+  },
+  {
+    name: "ĐẢO THIÊN ĐƯỜNG",
+    file: "purgatory.jpg",
+    url: "https://i.postimg.cc/XvdSKhG8/Purgatory.jpg"
+  },
+  {
+    name: "ĐẢO SA MẠC",
+    file: "kalahari.jpg",
+    url: "https://liquipedia.net/commons/images/f/f1/Map_FF_Kalahari_allmode.jpeg"
+  },
+  {
+    name: "ĐẢO THẾ KỶ",
+    file: "alpine.jpg",
+    url: "https://www.freefiremania.com.br/images/noticias/63C3EE30-FB3D-41FC-B3FA-2F044D46E2CF.jpeg"
+  }
+];
+
+async function downloadMapImages() {
+  for (const map of MAP_ASSETS) {
+    const filePath = path.join(MAP_DIR, map.file);
+
+    if (fs.existsSync(filePath) && fs.statSync(filePath).size > 1000) {
+      console.log("MAP ĐÃ CÓ:", map.name);
+      continue;
+    }
+
+    try {
+      console.log("ĐANG TẢI MAP:", map.name);
+
+      const response = await axios.get(map.url, {
+        responseType: "arraybuffer",
+        timeout: 45000,
+        family: 4,
+        maxContentLength: 15 * 1024 * 1024,
+        headers: { "User-Agent": "Mozilla/5.0" }
+      });
+
+      const mime = String(response.headers["content-type"] || "");
+
+      if (!mime.startsWith("image/")) {
+        throw new Error("Nguồn không trả về ảnh");
+      }
+
+      fs.writeFileSync(filePath, Buffer.from(response.data));
+      console.log("TẢI MAP THÀNH CÔNG:", map.name);
+
+    } catch (e) {
+      console.error("TẢI MAP LỖI:", map.name, e.message);
+    }
+  }
+}
+
+function getMapDataUri(map) {
+  const filePath = path.join(MAP_DIR, map.file);
+
+  if (!fs.existsSync(filePath)) return null;
+
+  const buffer = fs.readFileSync(filePath);
+  if (!buffer.length) return null;
+
+  const ext = path.extname(map.file).toLowerCase();
+  const mime = ext === ".png" ? "image/png" :
+    ext === ".webp" ? "image/webp" : "image/jpeg";
+
+  return `data:${mime};base64,${buffer.toString("base64")}`;
+}
 
 // ================= DATABASE =================
 
@@ -61,6 +137,7 @@ function loadDB() {
       "Đảo Thế Kỷ"
     ];
     return data;
+
   } catch (e) {
     console.error("LOI DATABASE:", e.message);
     return { chats: {}, games: [] };
@@ -86,9 +163,7 @@ function getChat(chatId) {
 
   const chat = db.chats[chatId];
   chat.tables ||= [];
-  if (chat.waitingScoreImage === undefined) {
-    chat.waitingScoreImage = null;
-  }
+  if (chat.waitingScoreImage === undefined) chat.waitingScoreImage = null;
   return chat;
 }
 
@@ -107,10 +182,13 @@ function canManage(role) {
 // ================= ZALO API =================
 
 async function api(method, data) {
+  if (!TOKEN) throw new Error("Thiếu ZALO_BOT_TOKEN");
+
   const res = await axios.post(`${API}/${method}`, data, {
     timeout: 30000,
     family: 4
   });
+
   return res.data;
 }
 
@@ -333,6 +411,7 @@ function parseTemplate(text) {
   }
 
   const groups = {};
+
   for (const table of tables) {
     const key = `${table.time}|${table.fee.toLowerCase()}`;
     groups[key] ||= [];
@@ -350,7 +429,7 @@ function parseTemplate(text) {
   return tables;
 }
 
-// ================= RENDER TABLE =================
+// ================= RENDER SLOT TABLE =================
 
 function renderTable(chat) {
   if (!chat.tables.length) {
@@ -362,6 +441,7 @@ function renderTable(chat) {
 
   for (const table of chat.tables) {
     const key = `${table.fee}|${table.prizes.join("|")}`;
+
     if (!prizeSeen.has(key)) {
       prizeSeen.add(key);
       lines.push(`${table.fee} 🍀 ${table.prizes.join(" - ")}`);
@@ -372,6 +452,7 @@ function renderTable(chat) {
 
   for (const table of chat.tables) {
     const label = table.label ? ` ${table.label}` : "";
+
     lines.push(
       `${displayTime(table.time)} ${timeIcon(table.time)} ${table.fee}${label}`
     );
@@ -387,6 +468,7 @@ function renderTable(chat) {
 
   lines.push("");
   db.games.forEach((game, i) => lines.push(`G${i + 1} ${game}`));
+
   return lines.join("\n");
 }
 
@@ -410,6 +492,7 @@ function renderAvailableSlots(chat) {
     for (const table of available) {
       const remaining = table.slots.filter(slot => !slot).length;
       const label = table.label ? ` ${table.label}` : "";
+
       lines.push(
         `• ${displayTime(table.time)}-${table.fee}${label}: còn ${remaining} slot`
       );
@@ -467,6 +550,7 @@ function addRegistration(table, uid, displayName) {
 
 function parseRegistration(text) {
   const clean = text.replace(/^\./, "").trim();
+
   const match = clean.match(
     /^(.+?)\s+(\d{1,2}(?:h|:\d{0,2}))\s+(\S+)(?:\s+([A-Za-z]))?$/i
   );
@@ -502,8 +586,10 @@ async function processRegistration(event, chat, text) {
       fee: match[2],
       label: match[3] ? match[3].toUpperCase() : null
     };
+
     uid = mention.uid;
     name = mention.name || "Thành viên";
+
   } else {
     parsed = parseRegistration(text);
     uid = getSenderId(event);
@@ -516,12 +602,14 @@ async function processRegistration(event, chat, text) {
   }
 
   const table = chooseTable(chat, parsed.time, parsed.fee, parsed.label);
+
   if (!table) {
     await say(getChatId(event), "Không tìm thấy bảng giờ và giá này.");
     return;
   }
 
   const slot = addRegistration(table, uid, name || parsed.name);
+
   if (!slot) {
     await say(getChatId(event), "Bảng này đã đầy slot rồi.");
     return;
@@ -542,11 +630,13 @@ function deleteSlot(chat, slotNumber, time, fee, label) {
   if (!table) return { error: "Không tìm thấy bảng." };
 
   const index = Number(slotNumber) - 1;
+
   if (!Number.isInteger(index) || index < 0 || index >= table.capacity) {
     return { error: "Số slot không hợp lệ." };
   }
 
   const player = table.slots[index];
+
   if (!player) return { error: "Slot này đang trống." };
 
   table.slots[index] = null;
@@ -566,6 +656,7 @@ function stopReminder(chatId) {
 
 function startReminder(chatId) {
   stopReminder(chatId);
+
   const chat = getChat(chatId);
   if (!chat.reminderMinutes) return;
 
@@ -579,6 +670,7 @@ function startReminder(chatId) {
     }
 
     await say(chatId, renderTable(current));
+
   }, chat.reminderMinutes * 60 * 1000);
 }
 
@@ -634,7 +726,6 @@ async function geminiRequest(parts) {
 
   let lastError;
 
-  // Thử tối đa 3 lần nếu kết nối bị gián đoạn
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const response = await axios.post(url, payload, {
@@ -644,9 +735,7 @@ async function geminiRequest(parts) {
         },
         timeout: 120000,
         family: 4,
-        transitional: {
-          clarifyTimeoutError: true
-        }
+        transitional: { clarifyTimeoutError: true }
       });
 
       const candidate = response.data?.candidates?.[0];
@@ -654,9 +743,7 @@ async function geminiRequest(parts) {
         ?.map(p => p.text || "")
         .join("");
 
-      if (!output) {
-        throw new Error("Gemini không trả dữ liệu.");
-      }
+      if (!output) throw new Error("Gemini không trả dữ liệu.");
 
       return JSON.parse(output);
 
@@ -671,9 +758,7 @@ async function geminiRequest(parts) {
         "ENETUNREACH"
       ].includes(e.code);
 
-      if (!networkError || attempt === 3) {
-        throw e;
-      }
+      if (!networkError || attempt === 3) throw e;
 
       console.log(`GEMINI RETRY ${attempt}/3:`, e.code || e.message);
       await wait(attempt * 3000);
@@ -702,6 +787,7 @@ async function downloadImage(url) {
   });
 
   const contentType = String(response.headers["content-type"] || "");
+
   if (!contentType.startsWith("image/")) {
     throw new Error("Đường dẫn Zalo không trả về dữ liệu ảnh.");
   }
@@ -770,124 +856,205 @@ function safeScoreRows(rows) {
   }));
 }
 
-function buildLeaderboardSvg(rows, timeLabel, games) {
+// ================= LEADERBOARD DESIGN =================
+
+function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
   const width = 1100;
   const rowHeight = 66;
-  const headerHeight = 250;
+  const headerHeight = 240;
+  const mapCardHeight = 160;
+  const mapHeight = 410;
   const tableHeight = 115 + rows.length * rowHeight;
-  const mapHeight = 190;
-  const height = headerHeight + tableHeight + mapHeight + 70;
+  const height = headerHeight + tableHeight + mapHeight + 80;
 
   let svg = `
-  <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <svg xmlns="http://www.w3.org/2000/svg"
+       xmlns:xlink="http://www.w3.org/1999/xlink"
+       width="${width}" height="${height}"
+       viewBox="0 0 ${width} ${height}">
+
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#111827"/>
-      <stop offset="55%" stop-color="#172554"/>
-      <stop offset="100%" stop-color="#090f1f"/>
+      <stop offset="0%" stop-color="#080d1c"/>
+      <stop offset="50%" stop-color="#172554"/>
+      <stop offset="100%" stop-color="#030712"/>
     </linearGradient>
+
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#92400e"/>
+    </linearGradient>
+
+    <clipPath id="mapClip">
+      <rect width="470" height="${mapCardHeight}" rx="16"/>
+    </clipPath>
   </defs>
 
   <rect width="100%" height="100%" fill="url(#bg)"/>
-  <rect x="30" y="30" width="1040" height="${height - 60}" rx="28"
-    fill="none" stroke="#64748b" stroke-width="2"/>
 
-  <text x="550" y="90" text-anchor="middle"
-    font-family="Arial,sans-serif" font-size="46"
-    font-weight="bold" fill="#ffffff">BẢNG XẾP HẠNG</text>
+  <rect x="25" y="25" width="1050" height="${height - 50}"
+        rx="28" fill="none" stroke="#64748b" stroke-width="2"/>
 
-  <text x="550" y="145" text-anchor="middle"
-    font-family="Arial,sans-serif" font-size="34"
-    font-weight="bold" fill="#fbbf24">CUSTOM HV</text>
+  <text x="550" y="85" text-anchor="middle"
+        font-family="Arial" font-size="46"
+        font-weight="bold" fill="#ffffff">
+    BẢNG XẾP HẠNG
+  </text>
 
-  <text x="550" y="195" text-anchor="middle"
-    font-family="Arial,sans-serif" font-size="25"
-    fill="#dbeafe">${xmlEscape(timeLabel)}</text>
+  <text x="550" y="137" text-anchor="middle"
+        font-family="Arial" font-size="35"
+        font-weight="bold" fill="#fbbf24">
+    CUSTOM HV
+  </text>
+
+  <text x="550" y="185" text-anchor="middle"
+        font-family="Arial" font-size="24"
+        fill="#dbeafe">
+    ${xmlEscape(timeLabel)}
+  </text>
 
   <rect x="60" y="${headerHeight}" width="980" height="58"
-    rx="12" fill="#334155"/>
+        rx="12" fill="#334155"/>
 
-  <text x="110" y="${headerHeight + 38}" text-anchor="middle"
-    font-family="Arial" font-size="22" font-weight="bold" fill="white">TOP</text>
+  <text x="110" y="${headerHeight + 38}"
+        text-anchor="middle" font-family="Arial"
+        font-size="22" font-weight="bold" fill="white">TOP</text>
+
   <text x="190" y="${headerHeight + 38}"
-    font-family="Arial" font-size="22" font-weight="bold" fill="white">TEAM</text>
-  <text x="690" y="${headerHeight + 38}" text-anchor="middle"
-    font-family="Arial" font-size="22" font-weight="bold" fill="white">ELIMS</text>
-  <text x="855" y="${headerHeight + 38}" text-anchor="middle"
-    font-family="Arial" font-size="22" font-weight="bold" fill="white">BY</text>
-  <text x="985" y="${headerHeight + 38}" text-anchor="middle"
-    font-family="Arial" font-size="22" font-weight="bold" fill="white">PTS</text>
-`;
+        font-family="Arial" font-size="22"
+        font-weight="bold" fill="white">TEAM</text>
+
+  <text x="690" y="${headerHeight + 38}"
+        text-anchor="middle" font-family="Arial"
+        font-size="22" font-weight="bold" fill="white">ELIMS</text>
+
+  <text x="855" y="${headerHeight + 38}"
+        text-anchor="middle" font-family="Arial"
+        font-size="22" font-weight="bold" fill="white">BY</text>
+
+  <text x="985" y="${headerHeight + 38}"
+        text-anchor="middle" font-family="Arial"
+        font-size="22" font-weight="bold" fill="white">PTS</text>
+  `;
 
   rows.forEach((row, i) => {
     const y = headerHeight + 68 + i * rowHeight;
-    const top = i < 3;
 
-    const background = i === 0
-      ? "#854d0e"
-      : i === 1
-        ? "#475569"
-        : i === 2
-          ? "#7c2d12"
-          : "#1e293b";
+    const background =
+      i === 0 ? "#854d0e" :
+      i === 1 ? "#475569" :
+      i === 2 ? "#7c2d12" :
+      "#1e293b";
+
+    const rankColor =
+      i === 0 ? "#facc15" :
+      i === 1 ? "#e2e8f0" :
+      i === 2 ? "#fb923c" :
+      "#cbd5e1";
 
     svg += `
-      <rect x="60" y="${y}" width="980" height="58" rx="10"
-        fill="${background}" opacity="${top ? "1" : "0.88"}"/>
+      <rect x="60" y="${y}" width="980" height="58"
+            rx="10" fill="${background}"/>
 
       <text x="110" y="${y + 38}" text-anchor="middle"
-        font-family="Arial" font-size="24" font-weight="bold"
-        fill="${top ? "#ffffff" : "#cbd5e1"}">${xmlEscape(row.rank)}</text>
+            font-family="Arial" font-size="25"
+            font-weight="bold" fill="${rankColor}">
+        ${xmlEscape(row.rank)}
+      </text>
 
       <text x="190" y="${y + 38}"
-        font-family="Arial" font-size="23" font-weight="bold"
-        fill="#ffffff">${xmlEscape(row.team)}</text>
+            font-family="Arial" font-size="23"
+            font-weight="bold" fill="#ffffff">
+        ${xmlEscape(row.team)}
+      </text>
 
       <text x="690" y="${y + 38}" text-anchor="middle"
-        font-family="Arial" font-size="23" fill="#ffffff">${xmlEscape(row.elims)}</text>
+            font-family="Arial" font-size="23" fill="#ffffff">
+        ${xmlEscape(row.elims)}
+      </text>
 
       <text x="855" y="${y + 38}" text-anchor="middle"
-        font-family="Arial" font-size="23" fill="#ffffff">${xmlEscape(row.by)}</text>
+            font-family="Arial" font-size="23" fill="#ffffff">
+        ${xmlEscape(row.by)}
+      </text>
 
       <text x="985" y="${y + 38}" text-anchor="middle"
-        font-family="Arial" font-size="25" font-weight="bold"
-        fill="${top ? "#fde68a" : "#ffffff"}">${xmlEscape(row.pts)}</text>
+            font-family="Arial" font-size="25"
+            font-weight="bold" fill="${rankColor}">
+        ${xmlEscape(row.pts)}
+      </text>
     `;
   });
 
-  const mapTop = headerHeight + 75 + rows.length * rowHeight;
+  const mapTop = headerHeight + 85 + rows.length * rowHeight;
 
   svg += `
-    <text x="550" y="${mapTop + 35}" text-anchor="middle"
-      font-family="Arial" font-size="26" font-weight="bold"
-      fill="#fbbf24">DANH SÁCH GAME / MAP</text>
+    <text x="550" y="${mapTop + 25}"
+          text-anchor="middle" font-family="Arial"
+          font-size="27" font-weight="bold"
+          fill="#fbbf24">
+      DANH SÁCH MAP THI ĐẤU
+    </text>
   `;
 
-  const gameWidth = 235;
-  const gap = 12;
-  const startX = 60;
-
   for (let i = 0; i < 4; i++) {
-    const x = startX + i * (gameWidth + gap);
-    const game = games[i] || `Game ${i + 1}`;
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+
+    const x = 60 + col * 490;
+    const y = mapTop + 48 + row * 178;
+
+    const map = MAP_ASSETS[i];
+    const image = mapImages[i];
 
     svg += `
-      <rect x="${x}" y="${mapTop + 55}" width="${gameWidth}" height="100"
-        rx="12" fill="#334155" stroke="#64748b"/>
+      <g transform="translate(${x},${y})">
+        <rect width="470" height="${mapCardHeight}"
+              rx="16" fill="#1e293b"
+              stroke="#64748b" stroke-width="2"/>
+    `;
 
-      <text x="${x + gameWidth / 2}" y="${mapTop + 95}"
-        text-anchor="middle" font-family="Arial" font-size="19"
-        font-weight="bold" fill="#ffffff">${xmlEscape(game)}</text>
+    if (image) {
+      svg += `
+        <g clip-path="url(#mapClip)">
+          <image
+            x="0" y="0"
+            width="470" height="${mapCardHeight}"
+            xlink:href="${image}"
+            preserveAspectRatio="xMidYMid slice"/>
+          <rect width="470" height="${mapCardHeight}"
+                fill="#020617" opacity="0.28"/>
+        </g>
+      `;
+    } else {
+      svg += `
+        <rect width="470" height="${mapCardHeight}"
+              rx="16" fill="#334155"/>
+        <text x="235" y="80" text-anchor="middle"
+              font-family="Arial" font-size="18"
+              fill="#cbd5e1">CHƯA TẢI ĐƯỢC ẢNH MAP</text>
+      `;
+    }
 
-      <text x="${x + gameWidth / 2}" y="${mapTop + 128}"
-        text-anchor="middle" font-family="Arial" font-size="15"
-        fill="#cbd5e1">Chưa có ảnh map</text>
+    svg += `
+        <rect x="0" y="112" width="470" height="48"
+              fill="#020617" opacity="0.82"/>
+
+        <text x="235" y="144"
+              text-anchor="middle"
+              font-family="Arial" font-size="23"
+              font-weight="bold" fill="#ffffff">
+          ${xmlEscape(map.name)}
+        </text>
+      </g>
     `;
   }
 
   svg += `
-    <text x="550" y="${height - 30}" text-anchor="middle"
-      font-family="Arial" font-size="15" fill="#94a3b8">
+    <text x="550" y="${height - 25}"
+          text-anchor="middle"
+          font-family="Arial" font-size="16"
+          fill="#94a3b8">
       SUN BOT • CUSTOM HV
     </text>
   </svg>`;
@@ -896,7 +1063,15 @@ function buildLeaderboardSvg(rows, timeLabel, games) {
 }
 
 async function createLeaderboard(rows, timeLabel, games) {
-  const svg = buildLeaderboardSvg(rows, timeLabel, games);
+  const mapImages = MAP_ASSETS.map(map => getMapDataUri(map));
+
+  const svg = buildLeaderboardSvg(
+    rows,
+    timeLabel,
+    games,
+    mapImages
+  );
+
   const png = new Resvg(svg, {
     fitTo: { mode: "width", value: 1100 }
   }).render().asPng();
@@ -905,6 +1080,7 @@ async function createLeaderboard(rows, timeLabel, games) {
   const filePath = path.join(OUTPUT_DIR, fileName);
 
   fs.writeFileSync(filePath, png);
+
   return `${WEBHOOK_URL}/generated/${fileName}`;
 }
 
@@ -934,11 +1110,14 @@ async function processScoreImage(chatId, chat, imageUrl) {
 
     if (scoreHasUnclear(rows, unclear)) {
       const details = unclear.slice(0, 8).join("\n• ");
+
       const rowDetails = rows
         .filter(row => Object.values(row).some(v =>
           String(v).toUpperCase().includes("KHONG_RO")
         ))
-        .map(row => `${row.team}: Elims ${row.elims}, By ${row.by}, PTS ${row.pts}`)
+        .map(row =>
+          `${row.team}: Elims ${row.elims}, By ${row.by}, PTS ${row.pts}`
+        )
         .join("\n");
 
       await say(chatId,
@@ -1008,6 +1187,7 @@ async function handleCommand(event, chat, text, role) {
       await say(chatId, `Kết nối Gemini thành công!\nModel: ${GEMINI_MODEL}`);
     } catch (e) {
       console.error("TEST AI:", e.response?.data || e.stack || e.message);
+
       await say(chatId,
         `Gemini chưa hoạt động.\nHTTP: ${e.response?.status || "Không rõ"}\nMã lỗi: ${e.code || "Không rõ"}\nLỗi: ${e.response?.data?.error?.message || e.message}`);
     }
@@ -1265,6 +1445,7 @@ async function handleEvent(event) {
 
     if (!tables.length) {
       saveDB();
+
       await say(chatId,
         "Mẫu chưa đúng hoặc thiếu dữ liệu.\nVí dụ:\n20h | 2k | 12 | 14k 4k 2k");
       return;
@@ -1367,6 +1548,7 @@ app.post("/webhook", async (req, res) => {
     const event = body.event || body.data || body;
 
     await handleEvent(event);
+
   } catch (e) {
     console.error("WEBHOOK ERROR:", e.response?.data || e.stack || e.message);
   }
@@ -1387,6 +1569,7 @@ async function registerWebhook() {
     });
 
     console.log("WEBHOOK RESULT:", JSON.stringify(result));
+
   } catch (e) {
     console.error("WEBHOOK REGISTER:", e.response?.data || e.message);
   }
@@ -1396,6 +1579,9 @@ async function registerWebhook() {
 
 app.listen(PORT, async () => {
   console.log(`SUN BOT RUNNING ON PORT ${PORT}`);
+
+  // Tải ảnh map khi khởi động
+  await downloadMapImages();
 
   for (const [chatId, chat] of Object.entries(db.chats)) {
     if (chat.reminderMinutes) startReminder(chatId);
