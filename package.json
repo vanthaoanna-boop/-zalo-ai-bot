@@ -1,12 +1,12 @@
 {
-  "name": "sun-custom-ff-bot",
+  "name": "sun-zalo-bot",
   "version": "1.0.0",
-  "description": "SUN BOT Custom FF",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "axios": "^1.7.9",
     "express": "^4.21.2"
   }
