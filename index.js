@@ -30,98 +30,90 @@ const DB_FILE = path.join(DATA_DIR, "database.json");
 const OUTPUT_DIR = path.join(DATA_DIR, "generated");
 const MAP_DIR = path.join(DATA_DIR, "maps");
 
+fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 fs.mkdirSync(MAP_DIR, { recursive: true });
+
 app.use("/generated", express.static(OUTPUT_DIR));
 
-// ================= MAP IMAGES =================
+// ================= MAPS =================
 
+// Thứ tự map cố định. Không cần AI nhận diện tên ảnh.
 const MAP_ASSETS = [
-  {
-    name: "ĐẢO QUÂN SỰ",
-    file: "bermuda.jpg",
-    urls: [
-      "https://liquipedia.net/commons/images/3/39/Free_Fire_Map_Bermuda_Original.jpg"
-    ]
-  },
-  {
-    name: "ĐẢO THIÊN ĐƯỜNG",
-    file: "purgatory.jpg",
-    urls: [
-      "https://i.postimg.cc/XvdSKhG8/Purgatory.jpg"
-    ]
-  },
-  {
-    name: "ĐẢO SA MẠC",
-    file: "kalahari.jpg",
-    urls: [
-      "https://liquipedia.net/commons/images/f/f1/Map_FF_Kalahari_allmode.jpeg"
-    ]
-  },
-  {
-    name: "ĐẢO THẾ KỶ",
-    file: "alpine.webp",
-    urls: [
-      "https://gamecoach.gg/games/free-fire/alpine/images/alpine.webp"
-    ]
-  }
+  { id: 1, name: "ĐẢO QUÂN SỰ", file: "map1" },
+  { id: 2, name: "ĐẢO THIÊN ĐƯỜNG", file: "map2" },
+  { id: 3, name: "ĐẢO SA MẠC", file: "map3" },
+  { id: 4, name: "ĐẢO THẾ KỶ", file: "map4" }
 ];
 
-async function downloadMapImages(force = false) {
-  for (const map of MAP_ASSETS) {
-    const filePath = path.join(MAP_DIR, map.file);
+function getMapFile(index) {
+  const map = MAP_ASSETS[index - 1];
+  if (!map) return null;
 
-    if (!force && fs.existsSync(filePath) && fs.statSync(filePath).size > 1000) {
-      console.log("MAP ĐÃ CÓ:", map.name);
-      continue;
-    }
-
-    for (const url of map.urls) {
-      try {
-        console.log("ĐANG TẢI MAP:", map.name, url);
-
-        const response = await axios.get(url, {
-          responseType: "arraybuffer",
-          timeout: 45000,
-          maxContentLength: 15 * 1024 * 1024,
-          family: 4,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-            "Referer": "https://gamecoach.gg/",
-            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-          }
-        });
-
-        const mime = String(response.headers["content-type"] || "").toLowerCase();
-        const buffer = Buffer.from(response.data);
-
-        if (!mime.startsWith("image/") || buffer.length < 1000) {
-          throw new Error("Nguồn không trả về ảnh hợp lệ");
-        }
-
-        fs.writeFileSync(filePath, buffer);
-        console.log("TẢI MAP THÀNH CÔNG:", map.name);
-        break;
-
-      } catch (e) {
-        console.error("TẢI MAP LỖI:", map.name, e.response?.status || e.message);
-      }
-    }
+  const extensions = [".jpg", ".jpeg", ".png", ".webp"];
+  for (const ext of extensions) {
+    const file = path.join(MAP_DIR, map.file + ext);
+    if (fs.existsSync(file) && fs.statSync(file).size > 0) return file;
   }
+  return null;
 }
 
 function getMapDataUri(map) {
-  const filePath = path.join(MAP_DIR, map.file);
-  if (!fs.existsSync(filePath)) return null;
+  const filePath = getMapFile(map.id);
+  if (!filePath) return null;
 
   const buffer = fs.readFileSync(filePath);
-  if (!buffer.length) return null;
-
-  const ext = path.extname(map.file).toLowerCase();
-  const mime = ext === ".png" ? "image/png" :
+  const ext = path.extname(filePath).toLowerCase();
+  const mime =
+    ext === ".png" ? "image/png" :
     ext === ".webp" ? "image/webp" : "image/jpeg";
 
   return `data:${mime};base64,${buffer.toString("base64")}`;
+}
+
+function mapStatus() {
+  return MAP_ASSETS.map(map => {
+    const file = getMapFile(map.id);
+    return `${file ? "✅" : "❌"} ${map.id}. ${map.name}${file ? " - Đã lưu" : " - Chưa có ảnh"}`;
+  }).join("\n");
+}
+
+async function saveMapImage(index, imageUrl) {
+  const map = MAP_ASSETS[index - 1];
+  if (!map) throw new Error("Số map phải từ 1 đến 4.");
+
+  const image = await downloadImage(imageUrl);
+
+  let ext = ".jpg";
+  if (image.mimeType.includes("png")) ext = ".png";
+  else if (image.mimeType.includes("webp")) ext = ".webp";
+  else if (image.mimeType.includes("jpeg")) ext = ".jpg";
+
+  // Xóa ảnh cũ trước khi lưu ảnh mới.
+  for (const oldExt of [".jpg", ".jpeg", ".png", ".webp"]) {
+    const oldFile = path.join(MAP_DIR, map.file + oldExt);
+    if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile);
+  }
+
+  const filePath = path.join(MAP_DIR, map.file + ext);
+  fs.writeFileSync(filePath, image.data);
+
+  return filePath;
+}
+
+function deleteMapImage(index) {
+  const map = MAP_ASSETS[index - 1];
+  if (!map) return false;
+
+  let deleted = false;
+  for (const ext of [".jpg", ".jpeg", ".png", ".webp"]) {
+    const file = path.join(MAP_DIR, map.file + ext);
+    if (fs.existsSync(file)) {
+      fs.unlinkSync(file);
+      deleted = true;
+    }
+  }
+  return deleted;
 }
 
 // ================= DATABASE =================
@@ -131,17 +123,43 @@ function loadDB() {
     if (!fs.existsSync(DB_FILE)) {
       return {
         chats: {},
-        games: ["Đảo Quân Sự", "Đảo Thiên Đường", "Đảo Sa Mạc", "Đảo Thế Kỷ"]
+        games: ["Đảo Quân Sự", "Đảo Thiên Đường", "Đảo Sa Mạc", "Đảo Thế Kỷ"],
+        leaderboardDesign: {
+          accent: "#facc15",
+          background: "#09090b",
+          title: "LEADERBOARD",
+          showMaps: true,
+          showLogo: true,
+          instructions: ""
+        }
       };
     }
 
     const data = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
     data.chats ||= {};
     data.games ||= ["Đảo Quân Sự", "Đảo Thiên Đường", "Đảo Sa Mạc", "Đảo Thế Kỷ"];
+    data.leaderboardDesign ||= {};
+    data.leaderboardDesign.accent ||= "#facc15";
+    data.leaderboardDesign.background ||= "#09090b";
+    data.leaderboardDesign.title ||= "LEADERBOARD";
+    if (data.leaderboardDesign.showMaps === undefined) data.leaderboardDesign.showMaps = true;
+    if (data.leaderboardDesign.showLogo === undefined) data.leaderboardDesign.showLogo = true;
+    data.leaderboardDesign.instructions ||= "";
     return data;
   } catch (e) {
     console.error("LOI DATABASE:", e.message);
-    return { chats: {}, games: [] };
+    return {
+      chats: {},
+      games: [],
+      leaderboardDesign: {
+        accent: "#facc15",
+        background: "#09090b",
+        title: "LEADERBOARD",
+        showMaps: true,
+        showLogo: true,
+        instructions: ""
+      }
+    };
   }
 }
 
@@ -158,6 +176,7 @@ function getChat(chatId) {
     waitingTemplate: false,
     waitingQR: false,
     waitingScoreImage: null,
+    waitingMapImage: null,
     qr: null,
     reminderMinutes: 0
   };
@@ -165,6 +184,7 @@ function getChat(chatId) {
   const chat = db.chats[chatId];
   chat.tables ||= [];
   if (chat.waitingScoreImage === undefined) chat.waitingScoreImage = null;
+  if (chat.waitingMapImage === undefined) chat.waitingMapImage = null;
   return chat;
 }
 
@@ -184,12 +204,10 @@ function canManage(role) {
 
 async function api(method, data) {
   if (!TOKEN) throw new Error("Thiếu ZALO_BOT_TOKEN");
-
   const res = await axios.post(`${API}/${method}`, data, {
     timeout: 30000,
     family: 4
   });
-
   return res.data;
 }
 
@@ -304,10 +322,8 @@ function normalizeTime(value) {
     .match(/^(\d{1,2})(?:h|:)(\d{0,2})$/);
 
   if (!m) return null;
-
   const h = Number(m[1]);
   const min = Number(m[2] || 0);
-
   if (h > 23 || min > 59) return null;
 
   return `${String(h).padStart(2, "0")}h${String(min).padStart(2, "0")}`;
@@ -424,7 +440,6 @@ function renderTable(chat) {
 
   lines.push("");
   db.games.forEach((game, i) => lines.push(`G${i + 1} ${game}`));
-
   return lines.join("\n");
 }
 
@@ -563,7 +578,7 @@ async function processRegistration(event, chat, text) {
   await say(getChatId(event), renderTable(chat));
 }
 
-// ================= DELETE =================
+// ================= DELETE SLOT =================
 
 function deleteSlot(chat, slotNumber, time, fee, label) {
   const table = chooseTable(chat, time, fee, label);
@@ -716,13 +731,18 @@ async function downloadImage(url) {
     }
   });
 
-  const contentType = String(response.headers["content-type"] || "");
+  const contentType = String(response.headers["content-type"] || "").toLowerCase();
   if (!contentType.startsWith("image/")) {
     throw new Error("Đường dẫn Zalo không trả về dữ liệu ảnh.");
   }
 
+  const data = Buffer.from(response.data);
+  if (!data.length || data.length > 15 * 1024 * 1024) {
+    throw new Error("Ảnh rỗng hoặc vượt quá 15MB.");
+  }
+
   return {
-    data: Buffer.from(response.data),
+    data,
     mimeType: contentType.split(";")[0]
   };
 }
@@ -755,7 +775,7 @@ Chỉ trả về JSON theo cấu trúc được yêu cầu.`
   ]);
 }
 
-// ================= SCORE IMAGE =================
+// ================= LEADERBOARD DESIGN =================
 
 function xmlEscape(value) {
   return String(value ?? "")
@@ -784,15 +804,29 @@ function safeScoreRows(rows) {
   }));
 }
 
-// ================= PREMIUM LEADERBOARD =================
+function getDesign() {
+  return db.leaderboardDesign;
+}
+
+// Chỉ nhận mã màu hợp lệ, tránh chèn nội dung SVG lạ.
+function validColor(color, fallback) {
+  return /^#[0-9a-fA-F]{6}$/.test(String(color || "")) ? color : fallback;
+}
 
 function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
+  const design = getDesign();
+  const accent = validColor(design.accent, "#facc15");
+  const background = validColor(design.background, "#09090b");
+  const showMaps = design.showMaps !== false;
+  const showLogo = design.showLogo !== false;
+  const title = xmlEscape(design.title || "LEADERBOARD");
+
   const width = 1200;
   const rowHeight = 72;
   const tableTop = 330;
   const tableHeight = 100 + rows.length * rowHeight;
   const mapTop = tableTop + tableHeight + 40;
-  const height = mapTop + 440;
+  const height = mapTop + (showMaps ? 440 : 90);
 
   let svg = `
   <svg xmlns="http://www.w3.org/2000/svg"
@@ -802,60 +836,55 @@ function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
 
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#09090b"/>
-      <stop offset="48%" stop-color="#18181b"/>
-      <stop offset="100%" stop-color="#450a0a"/>
+      <stop offset="0%" stop-color="${background}"/>
+      <stop offset="100%" stop-color="#27272a"/>
     </linearGradient>
-
     <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#fff1a8"/>
-      <stop offset="45%" stop-color="#facc15"/>
+      <stop offset="45%" stop-color="${accent}"/>
       <stop offset="100%" stop-color="#a16207"/>
     </linearGradient>
-
-    <linearGradient id="silver" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="silver">
       <stop offset="0%" stop-color="#ffffff"/>
       <stop offset="100%" stop-color="#64748b"/>
     </linearGradient>
-
-    <linearGradient id="bronze" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="bronze">
       <stop offset="0%" stop-color="#fdba74"/>
       <stop offset="100%" stop-color="#9a3412"/>
     </linearGradient>
-
     <clipPath id="mapClip">
       <rect width="520" height="160" rx="15"/>
     </clipPath>
   </defs>
 
   <rect width="1200" height="${height}" fill="url(#bg)"/>
-
-  <circle cx="1000" cy="100" r="180" fill="#dc2626" opacity="0.08"/>
-  <circle cx="150" cy="250" r="220" fill="#facc15" opacity="0.05"/>
+  <circle cx="1000" cy="100" r="180" fill="${accent}" opacity="0.08"/>
+  <circle cx="150" cy="250" r="220" fill="${accent}" opacity="0.05"/>
 
   <rect x="24" y="24" width="1152" height="${height - 48}"
         rx="28" fill="none" stroke="#a1a1aa"
         stroke-opacity="0.35" stroke-width="2"/>
 
-  <path d="M40 230 L1160 230" stroke="#facc15"
+  <path d="M40 230 L1160 230" stroke="${accent}"
         stroke-width="2" opacity="0.5"/>
 
   <text x="600" y="85" text-anchor="middle"
         font-family="Arial" font-size="25"
         font-weight="bold" letter-spacing="8"
-        fill="#f87171">FREE FIRE CUSTOM TOURNAMENT</text>
+        fill="${accent}">FREE FIRE CUSTOM TOURNAMENT</text>
 
   <text x="600" y="155" text-anchor="middle"
         font-family="Arial" font-size="66"
         font-weight="bold" letter-spacing="3"
-        fill="#ffffff">LEADERBOARD</text>
+        fill="#ffffff">${title}</text>
 
+  ${showLogo ? `
   <text x="600" y="205" text-anchor="middle"
         font-family="Arial" font-size="32"
-        font-weight="bold" fill="url(#gold)">SUN BOT • CUSTOM HV</text>
+        font-weight="bold" fill="url(#gold)">SUN BOT • CUSTOM HV</text>` : ""}
 
   <rect x="390" y="245" width="420" height="48"
-        rx="24" fill="#27272a" stroke="#facc15" stroke-width="1.5"/>
+        rx="24" fill="#27272a" stroke="${accent}" stroke-width="1.5"/>
 
   <text x="600" y="277" text-anchor="middle"
         font-family="Arial" font-size="22"
@@ -870,7 +899,7 @@ function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
 
   <text x="105" y="${tableTop + 46}" text-anchor="middle"
         font-family="Arial" font-size="22"
-        font-weight="bold" fill="#facc15">RANK</text>
+        font-weight="bold" fill="${accent}">RANK</text>
 
   <text x="190" y="${tableTop + 46}"
         font-family="Arial" font-size="22"
@@ -886,13 +915,13 @@ function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
 
   <text x="1070" y="${tableTop + 46}" text-anchor="middle"
         font-family="Arial" font-size="22"
-        font-weight="bold" fill="#facc15">PTS</text>
+        font-weight="bold" fill="${accent}">PTS</text>
   `;
 
   rows.forEach((row, i) => {
     const y = tableTop + 82 + i * rowHeight;
 
-    const background =
+    const backgroundRow =
       i === 0 ? "#713f12" :
       i === 1 ? "#334155" :
       i === 2 ? "#7c2d12" :
@@ -903,11 +932,11 @@ function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
       i === 1 ? "url(#silver)" :
       i === 2 ? "url(#bronze)" : "#d4d4d8";
 
-    const medal = i === 0 ? "1" : i === 1 ? "2" : i === 2 ? "3" : "";
+    const medal = i === 0 ? "TOP 1" : i === 1 ? "TOP 2" : i === 2 ? "TOP 3" : "";
 
     svg += `
       <rect x="60" y="${y}" width="1080" height="64"
-            rx="12" fill="${background}"/>
+            rx="12" fill="${backgroundRow}"/>
 
       <text x="105" y="${y + 43}" text-anchor="middle"
             font-family="Arial" font-size="27"
@@ -918,7 +947,7 @@ function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
       <text x="155" y="${y + 42}"
             font-family="Arial" font-size="17"
             font-weight="bold" fill="${rankColor}">
-        ${medal ? `TOP ${medal}` : ""}
+        ${medal}
       </text>
 
       <text x="225" y="${y + 42}"
@@ -943,72 +972,79 @@ function buildLeaderboardSvg(rows, timeLabel, games, mapImages) {
     `;
   });
 
-  svg += `
-    <text x="600" y="${mapTop + 20}" text-anchor="middle"
-          font-family="Arial" font-size="30"
-          font-weight="bold" letter-spacing="3"
-          fill="url(#gold)">OFFICIAL MAP POOL</text>
-  `;
-
-  for (let i = 0; i < 4; i++) {
-    const col = i % 2;
-    const r = Math.floor(i / 2);
-    const x = 65 + col * 545;
-    const y = mapTop + 45 + r * 180;
-    const map = MAP_ASSETS[i];
-    const image = mapImages[i];
-
+  if (showMaps) {
     svg += `
-      <g transform="translate(${x},${y})">
-        <rect width="520" height="160" rx="15"
-              fill="#18181b" stroke="#71717a" stroke-width="2"/>
+      <text x="600" y="${mapTop + 20}" text-anchor="middle"
+            font-family="Arial" font-size="30"
+            font-weight="bold" letter-spacing="3"
+            fill="url(#gold)">OFFICIAL MAP POOL</text>
     `;
 
-    if (image) {
+    for (let i = 0; i < 4; i++) {
+      const col = i % 2;
+      const r = Math.floor(i / 2);
+      const x = 65 + col * 545;
+      const y = mapTop + 45 + r * 180;
+      const map = MAP_ASSETS[i];
+      const image = mapImages[i];
+
       svg += `
-        <g clip-path="url(#mapClip)">
-          <image x="0" y="0" width="520" height="160"
-                 xlink:href="${image}"
-                 preserveAspectRatio="xMidYMid slice"/>
-          <rect width="520" height="160"
-                fill="#09090b" opacity="0.25"/>
+        <g transform="translate(${x},${y})">
+          <rect width="520" height="160" rx="15"
+                fill="#18181b" stroke="#71717a" stroke-width="2"/>
+      `;
+
+      if (image) {
+        svg += `
+          <g clip-path="url(#mapClip)">
+            <image x="0" y="0" width="520" height="160"
+                   xlink:href="${image}"
+                   preserveAspectRatio="xMidYMid slice"/>
+            <rect width="520" height="160"
+                  fill="#09090b" opacity="0.25"/>
+          </g>
+        `;
+      } else {
+        svg += `
+          <rect width="520" height="160" rx="15" fill="#27272a"/>
+          <text x="260" y="80" text-anchor="middle"
+                font-family="Arial" font-size="19"
+                fill="#a1a1aa">CHƯA CÓ ẢNH MAP</text>
+        `;
+      }
+
+      svg += `
+          <rect x="0" y="112" width="520" height="48"
+                fill="#09090b" opacity="0.88"/>
+          <text x="260" y="145" text-anchor="middle"
+                font-family="Arial" font-size="24"
+                font-weight="bold" fill="#ffffff">
+            ${xmlEscape(map.name)}
+          </text>
         </g>
       `;
-    } else {
-      svg += `
-        <rect width="520" height="160" rx="15" fill="#27272a"/>
-        <text x="260" y="85" text-anchor="middle"
-              font-family="Arial" font-size="19"
-              fill="#a1a1aa">MAP IMAGE UNAVAILABLE</text>
-      `;
     }
+  }
 
+  if (showLogo) {
     svg += `
-        <rect x="0" y="112" width="520" height="48"
-              fill="#09090b" opacity="0.88"/>
-
-        <text x="260" y="145" text-anchor="middle"
-              font-family="Arial" font-size="24"
-              font-weight="bold" fill="#ffffff">
-          ${xmlEscape(map.name)}
-        </text>
-      </g>
+      <text x="600" y="${height - 20}" text-anchor="middle"
+            font-family="Arial" font-size="17"
+            font-weight="bold" letter-spacing="4"
+            fill="#a1a1aa">SUN BOT • CUSTOM HV</text>
     `;
   }
 
-  svg += `
-    <text x="600" y="${height - 20}" text-anchor="middle"
-          font-family="Arial" font-size="17"
-          font-weight="bold" letter-spacing="4"
-          fill="#a1a1aa">SUN BOT • CUSTOM HV</text>
-  </svg>`;
-
+  svg += `</svg>`;
   return svg;
 }
 
 async function createLeaderboard(rows, timeLabel, games) {
-  const mapImages = MAP_ASSETS.map(map => getMapDataUri(map));
+  if (!WEBHOOK_URL) {
+    throw new Error("Thiếu WEBHOOK_URL trên Render nên bot không thể gửi ảnh BXH.");
+  }
 
+  const mapImages = MAP_ASSETS.map(map => getMapDataUri(map));
   const svg = buildLeaderboardSvg(rows, timeLabel, games, mapImages);
 
   const png = new Resvg(svg, {
@@ -1019,7 +1055,6 @@ async function createLeaderboard(rows, timeLabel, games) {
   const filePath = path.join(OUTPUT_DIR, fileName);
 
   fs.writeFileSync(filePath, png);
-
   return `${WEBHOOK_URL}/generated/${fileName}`;
 }
 
@@ -1074,6 +1109,12 @@ Bạn hãy gửi ảnh rõ hơn hoặc kiểm tra lại bảng điểm.`);
     await say(chatId, `Đã đọc được ${rows.length} team. Đang gửi bảng xếp hạng...`);
     await sendPhoto(chatId, image);
 
+    const missingMaps = MAP_ASSETS.filter(map => !getMapFile(map.id));
+    if (missingMaps.length) {
+      await say(chatId,
+        `Lưu ý: BXH đang có ${missingMaps.length} map chưa được tải ảnh lên.\nDùng .dsmap để xem map còn thiếu.`);
+    }
+
   } catch (e) {
     console.error("SCORE AI ERROR:", e.response?.data || e.stack || e.message);
 
@@ -1096,6 +1137,80 @@ Bạn hãy gửi ảnh rõ hơn hoặc kiểm tra lại bảng điểm.`);
 
     await say(chatId, `Lỗi đọc bảng điểm: ${message}`);
   }
+}
+
+// ================= DESIGN COMMANDS =================
+
+function applyDesignInstruction(instruction) {
+  const d = db.leaderboardDesign;
+  const raw = String(instruction || "").trim();
+  const text = raw.toLowerCase();
+
+  if (!raw) return "Mày chưa nhập yêu cầu chỉnh BXH.";
+
+  d.instructions = raw;
+
+  // Màu sắc
+  if (text.includes("đỏ đen") || text.includes("do den")) {
+    d.background = "#09090b";
+    d.accent = "#ef4444";
+  } else if (text.includes("xanh đen") || text.includes("xanh dương")) {
+    d.background = "#071426";
+    d.accent = "#38bdf8";
+  } else if (text.includes("vàng đen") || text.includes("vang den")) {
+    d.background = "#09090b";
+    d.accent = "#facc15";
+  } else if (text.includes("tím") || text.includes("tim")) {
+    d.background = "#160b24";
+    d.accent = "#c084fc";
+  } else if (text.includes("xanh lá") || text.includes("xanh la")) {
+    d.background = "#071b13";
+    d.accent = "#22c55e";
+  } else if (text.includes("hồng") || text.includes("hong") || text.includes("pink")) {
+    d.background = "#240d1b";
+    d.accent = "#f472b6";
+  } else if (text.includes("trắng") || text.includes("trang")) {
+    d.background = "#e5e7eb";
+    d.accent = "#2563eb";
+  }
+
+  // Hiện / ẩn map
+  if (text.includes("bỏ map") || text.includes("bo map") ||
+      text.includes("ẩn map") || text.includes("an map")) {
+    d.showMaps = false;
+  }
+  if (text.includes("thêm map") || text.includes("them map") ||
+      text.includes("hiện map") || text.includes("hien map")) {
+    d.showMaps = true;
+  }
+
+  // Hiện / ẩn logo
+  if (text.includes("bỏ logo") || text.includes("bo logo") ||
+      text.includes("ẩn logo") || text.includes("an logo")) {
+    d.showLogo = false;
+  }
+  if (text.includes("thêm logo") || text.includes("them logo") ||
+      text.includes("hiện logo") || text.includes("hien logo")) {
+    d.showLogo = true;
+  }
+
+  // Đổi tiêu đề: .suabxh đổi tiêu đề TÊN
+  const titleMatch = raw.match(/(?:đổi tiêu đề|doi tieu de)\s+(.+)/i);
+  if (titleMatch) d.title = titleMatch[1].trim().slice(0, 40);
+
+  saveDB();
+
+  return `Đã lưu yêu cầu chỉnh BXH.
+
+Yêu cầu: ${raw}
+
+Màu nền: ${d.background}
+Màu nhấn: ${d.accent}
+Tiêu đề: ${d.title}
+Hiện map: ${d.showMaps ? "Có" : "Không"}
+Hiện logo: ${d.showLogo ? "Có" : "Không"}
+
+Yêu cầu này sẽ áp dụng cho các BXH tiếp theo.`;
 }
 
 // ================= COMMANDS =================
@@ -1127,6 +1242,112 @@ async function handleCommand(event, chat, text, role) {
         `Gemini chưa hoạt động.\nHTTP: ${e.response?.status || "Không rõ"}\nMã lỗi: ${e.code || "Không rõ"}\nLỗi: ${e.response?.data?.error?.message || e.message}`);
     }
 
+    return true;
+  }
+
+  // Lưu ảnh map
+  const saveMapMatch = text.match(/^\.luumap\s+([1-4])$/i);
+  if (saveMapMatch) {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được lưu ảnh map.");
+      return true;
+    }
+
+    const index = Number(saveMapMatch[1]);
+    chat.waitingMapImage = index;
+    saveDB();
+
+    await say(chatId,
+`Đang chờ ảnh ${MAP_ASSETS[index - 1].name}.
+
+Gửi ảnh map vào tin nhắn tiếp theo.
+Bot sẽ lưu ảnh này lâu dài và tự chèn vào BXH số ${index}.
+
+Muốn hủy: .huyluumap`);
+    return true;
+  }
+
+  if (lower === ".huyluumap") {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được dùng lệnh này.");
+      return true;
+    }
+
+    chat.waitingMapImage = null;
+    saveDB();
+    await say(chatId, "Đã hủy chờ ảnh map.");
+    return true;
+  }
+
+  if (lower === ".dsmap") {
+    await say(chatId, "DANH SÁCH 4 MAP\n\n" + mapStatus());
+    return true;
+  }
+
+  const deleteMapMatch = text.match(/^\.xoamap\s+([1-4])$/i);
+  if (deleteMapMatch) {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được xóa ảnh map.");
+      return true;
+    }
+
+    const index = Number(deleteMapMatch[1]);
+    const deleted = deleteMapImage(index);
+    await say(chatId, deleted
+      ? `Đã xóa ảnh ${MAP_ASSETS[index - 1].name}.`
+      : `Map ${MAP_ASSETS[index - 1].name} chưa có ảnh để xóa.`);
+    return true;
+  }
+
+  // Chỉnh giao diện BXH
+  if (lower.startsWith(".suabxh ")) {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được chỉnh giao diện BXH.");
+      return true;
+    }
+
+    const instruction = text.slice(".suabxh".length).trim();
+    await say(chatId, applyDesignInstruction(instruction));
+    return true;
+  }
+
+  if (lower === ".suabxh") {
+    const d = getDesign();
+    await say(chatId,
+`CẤU HÌNH BXH HIỆN TẠI
+
+Màu nền: ${d.background}
+Màu nhấn: ${d.accent}
+Tiêu đề: ${d.title}
+Hiện map: ${d.showMaps ? "Có" : "Không"}
+Hiện logo: ${d.showLogo ? "Có" : "Không"}
+
+Ví dụ chỉnh:
+.suabxh đổi nền đỏ đen
+.suabxh đổi nền tím
+.suabxh bỏ logo
+.suabxh bỏ map
+.suabxh thêm map
+.suabxh đổi tiêu đề CUSTOM HV`);
+    return true;
+  }
+
+  if (lower === ".resetbxh" || lower === ".xoa_suabxh") {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được đặt lại BXH.");
+      return true;
+    }
+
+    db.leaderboardDesign = {
+      accent: "#facc15",
+      background: "#09090b",
+      title: "LEADERBOARD",
+      showMaps: true,
+      showLogo: true,
+      instructions: ""
+    };
+    saveDB();
+    await say(chatId, "Đã đặt lại giao diện BXH mặc định.");
     return true;
   }
 
@@ -1182,7 +1403,7 @@ Dùng .huybangdiem nếu muốn hủy.`);
 
   if (
     text.startsWith(".") &&
-    !/^\.(bang|slot|luumau|xoa|nhac|tatnhac|luuqr|xoaqr|themgame|xoagame|help|menu|testai|bangdiem|huybangdiem|taiMap)\b/i.test(text)
+    !/^\.(bang|slot|luumau|xoa|nhac|tatnhac|luuqr|xoaqr|themsgame|xoagame|help|menu|testai|bangdiem|huybangdiem|luumap|xoamap|dsmap|huyluumap|suabxh|resetbxh|xoa_suabxh)\b/i.test(text)
   ) {
     await processRegistration(event, chat, text);
     return true;
@@ -1238,8 +1459,23 @@ Tạo bảng điểm từ ảnh
 .huybangdiem
 Hủy tạo bảng điểm
 
-.taiMap
-Tải lại ảnh map (KEY QUẢN LÝ)
+.luumap 1 đến .luumap 4
+Lưu 4 ảnh map (KEY VÀNG)
+
+.dsmap
+Xem trạng thái ảnh map
+
+.xoamap 1
+Xóa ảnh map (KEY VÀNG)
+
+.suabxh
+Xem cấu hình BXH
+
+.suabxh đổi nền đỏ đen
+Chỉnh giao diện BXH
+
+.resetbxh
+Đặt lại giao diện mặc định
 
 .myid
 Xem ID và quyền`);
@@ -1357,13 +1593,6 @@ Mẫu mới sẽ thay thế toàn bộ bảng cũ.`);
     return true;
   }
 
-  if (lower === ".taimap") {
-    await say(chatId, "Đang tải lại 4 ảnh map...");
-    await downloadMapImages(true);
-    await say(chatId, "Đã thử tải lại ảnh map. Kiểm tra Logs Render để xem ảnh nào tải thành công.");
-    return true;
-  }
-
   return false;
 }
 
@@ -1380,6 +1609,7 @@ async function handleEvent(event) {
   const chat = getChat(chatId);
   const photo = getPhoto(event);
 
+  // Đang chờ mẫu bảng
   if (chat.waitingTemplate && text) {
     const tables = parseTemplate(text);
     chat.waitingTemplate = false;
@@ -1399,6 +1629,29 @@ async function handleEvent(event) {
     return;
   }
 
+  // Đang chờ ảnh map
+  if (chat.waitingMapImage && photo) {
+    if (role !== "GOLD") {
+      await say(chatId, "Chỉ KEY VÀNG mới được gửi ảnh map.");
+      return;
+    }
+
+    const index = Number(chat.waitingMapImage);
+    chat.waitingMapImage = null;
+    saveDB();
+
+    try {
+      await saveMapImage(index, photo);
+      await say(chatId,
+        `Đã lưu ảnh ${MAP_ASSETS[index - 1].name} thành công!\n\n${mapStatus()}`);
+    } catch (e) {
+      console.error("SAVE MAP ERROR:", e.response?.data || e.message);
+      await say(chatId, `Không lưu được ảnh map: ${e.message}\nHãy thử gửi lại ảnh.`);
+    }
+    return;
+  }
+
+  // Đang chờ ảnh bảng điểm
   if (chat.waitingScoreImage && photo) {
     if (!canManage(role)) {
       await say(chatId, "Chỉ quản lý được gửi ảnh bảng điểm.");
@@ -1409,6 +1662,7 @@ async function handleEvent(event) {
     return;
   }
 
+  // Đang chờ QR
   if (chat.waitingQR && photo) {
     if (role !== "GOLD") {
       chat.waitingQR = false;
@@ -1424,6 +1678,11 @@ async function handleEvent(event) {
     return;
   }
 
+  // Lệnh
+  const handled = await handleCommand(event, chat, text, role);
+  if (handled) return;
+
+  // Xin QR
   if (/\b(qr|mã qr|ma qr|xin qr|gửi qr|gui qr)\b/i.test(text)) {
     if (chat.qr) {
       await sendPhoto(chatId, chat.qr);
@@ -1433,9 +1692,6 @@ async function handleEvent(event) {
     }
     return;
   }
-
-  const handled = await handleCommand(event, chat, text, role);
-  if (handled) return;
 
   if (text.startsWith("@") && getMentions(event).length) {
     await processRegistration(event, chat, text);
@@ -1463,7 +1719,12 @@ app.get("/health", (req, res) => {
   res.json({
     ok: true,
     geminiConfigured: Boolean(GEMINI_API_KEY),
-    model: GEMINI_MODEL
+    model: GEMINI_MODEL,
+    maps: MAP_ASSETS.map(map => ({
+      id: map.id,
+      name: map.name,
+      saved: Boolean(getMapFile(map.id))
+    }))
   });
 });
 
@@ -1516,8 +1777,7 @@ async function registerWebhook() {
 
 app.listen(PORT, async () => {
   console.log(`SUN BOT RUNNING ON PORT ${PORT}`);
-
-  await downloadMapImages();
+  console.log("MAP STATUS:\n" + mapStatus());
 
   for (const [chatId, chat] of Object.entries(db.chats)) {
     if (chat.reminderMinutes) startReminder(chatId);
