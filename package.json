@@ -1,15 +1,13 @@
-
 {
-  "name": "sun-bot",
+  "name": "sun-custom-ff-bot",
   "version": "1.0.0",
-  "type": "module",
+  "description": "SUN BOT Custom FF",
+  "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "express": "^5.1.0"
-  },
-  "engines": {
-    "node": ">=20"
+    "axios": "^1.7.9",
+    "express": "^4.21.2"
   }
 }
