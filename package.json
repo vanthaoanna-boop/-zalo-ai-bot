@@ -1,3 +1,4 @@
+
 {
   "name": "sun-zalo-bot",
   "version": "1.0.0",
@@ -8,6 +9,7 @@
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
     "axios": "^1.7.9",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "zca-js": "^2.4.0"
   }
 }
