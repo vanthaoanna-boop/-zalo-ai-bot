@@ -1,0 +1,56 @@
+
+const fs = require("fs");
+
+async function main() {
+  const { Zalo } = await import("@softtynet/zca-js");
+
+  const zalo = new Zalo({
+    selfListen: true,
+    logging: true
+  });
+
+  let api;
+
+  if (fs.existsSync("./zalo-session.json")) {
+    try {
+      const session = JSON.parse(
+        fs.readFileSync("./zalo-session.json", "utf8")
+      );
+      api = await zalo.login(session);
+      console.log("Da khoi phuc dang nhap:", api.getOwnId());
+    } catch (e) {
+      console.log("Phien cu loi, can dang nhap QR:", e.message);
+    }
+  }
+
+  if (!api) {
+    api = await zalo.loginQR();
+    const session = api.auth.exportSession();
+    fs.writeFileSync(
+      "./zalo-session.json",
+      JSON.stringify(session, null, 2)
+    );
+    console.log("Da luu phien:", api.getOwnId());
+  }
+
+  api.listener.on("message", async (msg) => {
+    if (msg.isSelf) return;
+
+    const content = msg.data?.content;
+    if (typeof content !== "string") return;
+
+    console.log("TIN NHAN:", msg.threadId, content);
+
+    if (content.trim().toLowerCase() === "ping") {
+      await api.chat.sendMessage(
+        { msg: "SUN BOT da ket noi!" },
+        msg.threadId,
+        msg.type
+      );
+    }
+  });
+
+  await api.listener.start({ retryOnClose: true });
+}
+
+main().catch(console.error);
